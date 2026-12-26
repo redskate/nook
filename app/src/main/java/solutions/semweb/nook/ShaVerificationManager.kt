@@ -150,7 +150,13 @@ class ShaVerificationManager private constructor(private val context: Context) {
             }
         }
 
-        try {
+        safeRun(
+            tag = TAG,
+            context = context,
+            onError = { e ->
+                LogUtils.e(TAG, "❌ Error registering receiver", e)
+            }
+        ) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 context.registerReceiver(shaVerificationReceiver, filter, Context.RECEIVER_EXPORTED)
             } else {
@@ -159,8 +165,6 @@ class ShaVerificationManager private constructor(private val context: Context) {
             }
             isReceiverRegistered.set(true)
             LogUtils.e(TAG, "✅ SHA verification receiver registered")
-        } catch (e: Exception) {
-            LogUtils.e(TAG, "❌ Error registering receiver", e)
         }
     }
 
@@ -169,33 +173,19 @@ class ShaVerificationManager private constructor(private val context: Context) {
      */
     fun unregisterVerificationReceiver() {
         if (isReceiverRegistered.get() && shaVerificationReceiver != null) {
-            try {
+            safeRun(
+                tag = TAG,
+                context = context,
+                onError = { e ->
+                    LogUtils.e(TAG, "❌ Error unregistering receiver", e)
+                }
+            ) {
                 context.unregisterReceiver(shaVerificationReceiver)
                 isReceiverRegistered.set(false)
                 shaVerificationReceiver = null
                 onVerificationFailedListener = null
                 LogUtils.e(TAG, "✅ SHA verification receiver unregistered")
-            } catch (e: Exception) {
-                LogUtils.e(TAG, "❌ Error unregistering receiver", e)
             }
-        }
-    }
-
-    /**
-     * Call this when app initialization is complete
-     * This will schedule verification after delay (first install or normal startup)
-     */
-    fun onAppInitialized() {
-        if (isFirstInstallation) {
-            LogUtils.e(TAG, "🆕 First installation detected - scheduling verification in 10 minutes")
-            // Mark first installation as complete
-            prefs.putBoolean(PREF_FIRST_INSTALL_COMPLETE, true)
-            // Schedule first installation verification after delay
-            scheduleFirstVerification()
-        } else {
-            // Normal startup - also schedule verification after delay
-            LogUtils.e(TAG, "🔄 Normal startup detected - scheduling verification in 5 minutes")
-            scheduleNormalStartupVerification()
         }
     }
 
@@ -265,13 +255,11 @@ class ShaVerificationManager private constructor(private val context: Context) {
         if (isPureSmsMode() && forceDownload) {
             LogUtils.e(TAG, "📡 Pure SMS mode active - skipping forced SHA verification")
 
-            // Return a result that looks like offline mode (but without internet)
             val currentVersion = BuildConfig.VERSION_NAME
             val storedHash = prefs.getString(PREF_STORED_APK_HASH, "")
             val storedVersion = prefs.getString(PREF_STORED_APK_VERSION, "")
             val lastCheck = prefs.getLong(PREF_LAST_SHA_CHECK, 0)
 
-            // Check if stored hash matches current APK (without downloading)
             val currentApkInfo = calculateApkSha256(storedHash)
             val isValid = currentApkInfo?.apkHash == storedHash && storedVersion == currentVersion
 
@@ -285,7 +273,7 @@ class ShaVerificationManager private constructor(private val context: Context) {
                             "Pure SMS mode - no verification performed",
                         timestamp = lastCheck,
                         version = currentVersion,
-                        isOffline = true, // Treat as offline to show appropriate UI
+                        isOffline = true,
                         apkInfo = currentApkInfo
                     )
                 )
@@ -294,7 +282,23 @@ class ShaVerificationManager private constructor(private val context: Context) {
         }
 
         Thread {
-            try {
+            safeRun(
+                tag = TAG,
+                context = context,
+                onError = { e ->
+                    LogUtils.e(TAG, "❌ Error during apk hash verification", e)
+                    mainHandler.post {
+                        onComplete(
+                            SHAVerificationResult(
+                                isValid = false,
+                                message = getString(context, R.string.error) + ": ${e.message}",
+                                isOffline = true,
+                                apkInfo = null
+                            )
+                        )
+                    }
+                }
+            ) {
                 val currentVersion = BuildConfig.VERSION_NAME
                 var storedHash = prefs.getString(PREF_STORED_APK_HASH, "")
                 val storedVersion = prefs.getString(PREF_STORED_APK_VERSION, "")
@@ -305,14 +309,14 @@ class ShaVerificationManager private constructor(private val context: Context) {
                 if (storedHash == "") {
                     LogUtils.e(TAG, "⚠️ No hash found - performing verification")
                     performFullVerification(onComplete)
-                    return@Thread
+                    return@safeRun
                 }
 
                 // Case 2: Version changed (app update)
                 if (storedVersion != currentVersion) {
                     LogUtils.e(TAG, "🔄 Changed Version: $storedVersion -> $currentVersion")
                     performFullVerification(onComplete)
-                    return@Thread
+                    return@safeRun
                 }
 
                 // Case 3: if Internet, re-download and store fresh hash
@@ -367,19 +371,6 @@ class ShaVerificationManager private constructor(private val context: Context) {
                         )
                     }
                 }
-
-            } catch (e: Exception) {
-                LogUtils.e(TAG, "❌ Error during apk hash verification", e)
-                mainHandler.post {
-                    onComplete(
-                        SHAVerificationResult(
-                            isValid = false,
-                            message = getString(context, R.string.error) + ": ${e.message}",
-                            isOffline = true,
-                            apkInfo = null
-                        )
-                    )
-                }
             }
         }.start()
     }
@@ -388,7 +379,23 @@ class ShaVerificationManager private constructor(private val context: Context) {
      * SHA file download and verification
      */
     private fun performFullVerification(onComplete: (SHAVerificationResult) -> Unit) {
-        try {
+        safeRun(
+            tag = TAG,
+            context = context,
+            onError = { e ->
+                LogUtils.e(TAG, "❌ Error during complete verify", e)
+                mainHandler.post {
+                    onComplete(
+                        SHAVerificationResult(
+                            isValid = false,
+                            message = getString(context,R.string.error)+": ${e.message}",
+                            isOffline = true,
+                            apkInfo = null
+                        )
+                    )
+                }
+            }
+        ) {
             val currentVersion = BuildConfig.VERSION_NAME
 
             // Download SHA file
@@ -485,18 +492,6 @@ class ShaVerificationManager private constructor(private val context: Context) {
                     )
                 )
             }
-        } catch (e: Exception) {
-            LogUtils.e(TAG, "❌ Error during complete verify", e)
-            mainHandler.post {
-                onComplete(
-                    SHAVerificationResult(
-                        isValid = false,
-                        message = getString(context,R.string.error)+": ${e.message}",
-                        isOffline = true,
-                        apkInfo = null
-                    )
-                )
-            }
         }
     }
 
@@ -541,7 +536,20 @@ class ShaVerificationManager private constructor(private val context: Context) {
 
     private fun performBackgroundRefresh() {
         Thread {
-            try {
+            safeRun(
+                tag = TAG,
+                context = context,
+                onError = { e ->
+                    LogUtils.e(TAG, "❌ Errore refresh background", e)
+                    val result = SHAVerificationResult(
+                        isValid = false,
+                        message = "Error during verification: ${e.message}",
+                        isOffline = true,
+                        apkInfo = null
+                    )
+                    sendVerificationBroadcast(result)
+                }
+            ) {
                 val currentVersion = BuildConfig.VERSION_NAME
                 val shaFileContent = downloadShaFile()
                 val isOffline = shaFileContent == null
@@ -603,15 +611,6 @@ class ShaVerificationManager private constructor(private val context: Context) {
                     )
                     sendVerificationBroadcast(result)
                 }
-            } catch (e: Exception) {
-                LogUtils.e(TAG, "❌ Errore refresh background", e)
-                val result = SHAVerificationResult(
-                    isValid = false,
-                    message = "Error during verification: ${e.message}",
-                    isOffline = true,
-                    apkInfo = null
-                )
-                sendVerificationBroadcast(result)
             }
         }.start()
     }
@@ -620,13 +619,17 @@ class ShaVerificationManager private constructor(private val context: Context) {
      * Send verification broadcast
      */
     private fun sendVerificationBroadcast(result: SHAVerificationResult) {
-        try {
+        safeRun(
+            tag = TAG,
+            context = context,
+            onError = { e ->
+                LogUtils.e(TAG, "❌ Error sending broadcast", e)
+            }
+        ) {
             val intent = Intent("${Constants.mainpackage}.SHA_VERIFICATION_FAILED")
             intent.putExtra("result", result as java.io.Serializable)
             context.sendBroadcast(intent)
             LogUtils.e(TAG, "📡 Verification broadcast sent")
-        } catch (e: Exception) {
-            LogUtils.e(TAG, "❌ Error sending broadcast", e)
         }
     }
 
@@ -637,7 +640,14 @@ class ShaVerificationManager private constructor(private val context: Context) {
             return null
         }
 
-        return try {
+        return safeRun(
+            tag = TAG,
+            context = context,
+            defaultValue = null,
+            onError = { e ->
+                LogUtils.e(TAG, "❌ OkHttp error: ${e.message}")
+            }
+        ) {
             LogUtils.e(TAG, "📡 Download SHA con OkHttp...")
 
             val client = OkHttpClient.Builder()
@@ -665,10 +675,6 @@ class ShaVerificationManager private constructor(private val context: Context) {
                     return null
                 }
             }
-        } catch (e: Exception) {
-            LogUtils.e(TAG, "❌ OkHttp error: ${e.message}")
-            e.printStackTrace()
-            null
         }
     }
 
@@ -703,7 +709,14 @@ class ShaVerificationManager private constructor(private val context: Context) {
      * Returns triple (hash, installation_path, installation_timestamp)
      */
     private fun calculateApkSha256(downloadedHash: String): ApkInstallationInfo? {
-        return try {
+        return safeRun(
+            tag = TAG,
+            context = context,
+            defaultValue = null,
+            onError = { e ->
+                LogUtils.e(TAG, "❌ Errore calcolo hash APK", e)
+            }
+        ) {
             val packageInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 context.packageManager.getPackageInfo(
                     context.packageName,
@@ -739,9 +752,6 @@ class ShaVerificationManager private constructor(private val context: Context) {
                 lastModified = apkFile.lastModified()
             )
 
-        } catch (e: Exception) {
-            LogUtils.e(TAG, "❌ Errore calcolo hash APK", e)
-            null
         }
     }
 

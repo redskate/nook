@@ -17,20 +17,33 @@ import androidx.core.app.NotificationManagerCompat
 
 class ForegroundService : Service() {
 
+    private var currentNotification: Notification? = null
+
     companion object {
         const val NOTIFICATION_ID = 2001
         private const val TAG = "ForegroundService"
 
         // This is the missing method!
-        fun startService(context: Context) {
-            try {
-                val intent = Intent(context, ForegroundService::class.java)
-                context.startService(intent)
-                LogUtils.e(TAG, "🚀 Starting ForegroundService")
-            } catch (e: Exception) {
-                LogUtils.e(TAG, "❌ Error starting service", e)
+        /** Returns false if the service could not be started now: try again when the app is visible */
+        fun startService(context: Context): Boolean =
+            safeRun(
+                tag = TAG,
+                context = context,
+                defaultValue = false,
+                onError = { e ->
+                    LogUtils.e(TAG, "❌ Error starting service", e)
+                }
+            ) {
+                try {
+                    context.startService(Intent(context, ForegroundService::class.java))
+                    LogUtils.d(TAG, "🚀 Starting ForegroundService")
+                    true
+                } catch (e: IllegalStateException) {
+                    // Android does not allow it while the app is in background: expected, no report
+                    LogUtils.d(TAG, "⏸️ App in background, service start postponed")
+                    false
+                }
             }
-        }
     }
 
     private lateinit var notificationManager: NotificationManager
@@ -56,7 +69,13 @@ class ForegroundService : Service() {
 
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
     private fun registerStopReceiver() {
-        try {
+        safeRun(
+            tag = TAG,
+            context = this,
+            onError = { e ->
+                LogUtils.e(TAG, "❌ Error registering receiver", e)
+            }
+        ) {
             val filter = IntentFilter("${Constants.mainpackage}.STOP_FOREGROUND_SERVICE")
 
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
@@ -67,18 +86,118 @@ class ForegroundService : Service() {
             }
 
             LogUtils.e(TAG, "✅ Stop receiver registered")
-        } catch (e: Exception) {
-            LogUtils.e(TAG, "❌ Error registering receiver", e)
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         LogUtils.e(TAG, "▶️ ForegroundService onStartCommand")
 
-        // Create and show notification with ORIGINAL text
-        startForeground(NOTIFICATION_ID, createPersistentNotification())
+        safeRun(
+            tag = TAG,
+            context = this,
+            onError = { e ->
+                LogUtils.e(TAG, "❌ Error in onStartCommand", e)
+                // Fallback: prova con notifica base
+                safeRun(
+                    tag = TAG,
+                    context = this,
+                    onError = { e2 ->
+                        LogUtils.e(TAG, "❌ Critical error - cannot start foreground", e2)
+                        stopSelf()
+                    }
+                ) {
+                    startForeground(NOTIFICATION_ID, createPersistentNotification())
+                }
+            }
+        ) {
+            val unreadCount = intent?.getIntExtra("unread_count", -1)
+
+            val notification = if (unreadCount != null && unreadCount >= 0) {
+                buildNotificationWithUnreadCount(unreadCount)
+            } else {
+                createPersistentNotification()
+            }
+
+            startForeground(NOTIFICATION_ID, notification)
+            LogUtils.e(TAG, "✅ startForeground called successfully")
+        }
 
         return START_STICKY
+    }
+
+    /**
+     * Build a notification with unread count without modifying class state.
+     * This is a pure function that creates the notification.
+     */
+    private fun buildNotificationWithUnreadCount(unreadCount: Int): Notification {
+        val context = applicationContext
+
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            action = Intent.ACTION_MAIN
+            addCategory(Intent.CATEGORY_LAUNCHER)
+        }
+
+        val openPendingIntent = PendingIntent.getActivity(
+            context, 0, openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notificationTitle = when (unreadCount) {
+            0 -> context.getString(R.string.notification_title)
+            1 -> context.getString(R.string.notification_unread_one)
+            else -> context.getString(R.string.notification_unread_many, unreadCount)
+        }
+
+        val iconId = R.mipmap.ic_launcher
+
+        return if (Build.VERSION.SDK_INT >= 36) {
+            val bigTextStyle = Notification.BigTextStyle()
+                .bigText(context.getString(R.string.notification_pamphlet))
+
+            val platformBuilder = Notification.Builder(context, getChannelId())
+                .setContentTitle(notificationTitle)
+                .setContentText(context.getString(R.string.notification_content))
+                .setSmallIcon(iconId)
+                .setStyle(bigTextStyle)
+                .setOngoing(true)
+                .setContentIntent(openPendingIntent)
+                .setAutoCancel(false)
+                .setVisibility(Notification.VISIBILITY_PUBLIC)
+
+            val notification = platformBuilder.build()
+            notification.flags = notification.flags or Notification.FLAG_NO_CLEAR
+            notification.flags = notification.flags or Notification.FLAG_ONGOING_EVENT
+            notification.flags = notification.flags or Notification.FLAG_FOREGROUND_SERVICE
+            notification.flags = notification.flags or Notification.FLAG_INSISTENT
+            notification
+        } else {
+            val bigTextStyle = NotificationCompat.BigTextStyle()
+                .setBigContentTitle(notificationTitle)
+                .bigText(context.getString(R.string.notification_pamphlet))
+
+            val builder = NotificationCompat.Builder(context, getChannelId())
+                .setContentTitle(notificationTitle)
+                .setContentText(context.getString(R.string.notification_content))
+                .setSmallIcon(iconId)
+                .setStyle(bigTextStyle)
+                .setPriority(NotificationCompat.PRIORITY_LOW)
+                .setCategory(Notification.CATEGORY_SERVICE)
+                .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+                .setOngoing(true)
+                .setContentIntent(openPendingIntent)
+                .setAutoCancel(false)
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                builder.setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
+            }
+
+            val notification = builder.build()
+            notification.flags = notification.flags or Notification.FLAG_NO_CLEAR
+            notification.flags = notification.flags or Notification.FLAG_ONGOING_EVENT
+            notification.flags = notification.flags or Notification.FLAG_FOREGROUND_SERVICE
+            notification
+        }
     }
 
     private fun stopForegroundService() {
@@ -98,17 +217,19 @@ class ForegroundService : Service() {
     override fun onDestroy() {
         LogUtils.e(TAG, "💥 ForegroundService onDestroy")
 
-        // Force remove notification
         stopForeground(STOP_FOREGROUND_REMOVE)
         val notificationManager = NotificationManagerCompat.from(this)
         notificationManager.cancel(NOTIFICATION_ID)
 
-        // Unregister receiver
-        try {
+        safeRun(
+            tag = TAG,
+            context = this,
+            onError = { e ->
+                LogUtils.e(TAG, "⚠️ Error unregistering receiver", e)
+            }
+        ) {
             unregisterReceiver(stopReceiver)
             LogUtils.e(TAG, "✅ Stop receiver unregistered")
-        } catch (e: Exception) {
-            LogUtils.e(TAG, "⚠️ Error unregistering receiver", e)
         }
 
         super.onDestroy()
@@ -184,6 +305,7 @@ class ForegroundService : Service() {
         notification.flags = notification.flags or Notification.FLAG_NO_CLEAR
         notification.flags = notification.flags or Notification.FLAG_ONGOING_EVENT
         notification.flags = notification.flags or Notification.FLAG_FOREGROUND_SERVICE
+        currentNotification = notification
         return notification
     }
 

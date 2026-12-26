@@ -4,8 +4,11 @@ import android.content.Context
 import solutions.semweb.nook.LogUtils
 import solutions.semweb.nook.PhoneUtils
 import solutions.semweb.nook.SharedPreferencesManager
+import solutions.semweb.nook.safeRun
 
 object PasswordManager {
+
+    private const val TAG = "PasswordManager"
 
     fun getStoredPassword(context: Context, phoneNumber: String): String {
         val prefs = SharedPreferencesManager.getInstance(context)
@@ -15,23 +18,24 @@ object PasswordManager {
         val encryptedPassword = prefs.prefs.getString(passwordKey, null)
 
         if (encryptedPassword.isNullOrEmpty()) {
-            LogUtils.e(context, "PasswordManager", "❌ Password not found in preferences for: $passwordKey")
+            LogUtils.e(context, TAG, "❌ Password not found in preferences for: $passwordKey")
             return ""
         }
 
-        try {
-            // Decrypt the password
-            val decryptedPassword = CryptoManager.decryptSimplePassword(context, encryptedPassword)
+        // Decrypt the password
+        val decryptedPassword = safeRun(
+            tag = TAG,
+            context = context,
+            defaultValue = ""
+        ) {
+            CryptoManager.decryptSimplePassword(context, encryptedPassword)
+        }
 
-            if (decryptedPassword.isNotEmpty() && decryptedPassword != encryptedPassword) {
-                LogUtils.d(context, "PasswordManager", "✅ Password successfully decrypted")
-                return decryptedPassword
-            } else {
-                LogUtils.e(context, "PasswordManager", "❌ Password decryption returned invalid result")
-                return ""
-            }
-        } catch (e: Exception) {
-            LogUtils.e(context, "PasswordManager", "❌ Failed to decrypt password", e)
+        if (decryptedPassword.isNotEmpty() && decryptedPassword != encryptedPassword) {
+            LogUtils.d(context, TAG, "✅ Password successfully decrypted")
+            return decryptedPassword
+        } else {
+            LogUtils.e(context, TAG, "❌ Password decryption returned invalid result")
             return ""
         }
     }

@@ -51,6 +51,19 @@
                 android:clickable="true"
                 android:focusable="true"/>
 
+            <!-- Protected documents -->
+            <ImageView
+                android:id="@+id/documents_button"
+                android:layout_width="30dp"
+                android:layout_height="30dp"
+                android:layout_marginTop="5dp"
+                android:layout_marginEnd="8dp"
+                android:src="@drawable/ic_folder_lock"
+                android:contentDescription="@string/documents_title"
+                android:background="?attr/selectableItemBackground"
+                android:clickable="true"
+                android:focusable="true"/>
+
             <!-- New chat button -->
             <ImageView
                 android:id="@+id/new_chat_button"
@@ -284,6 +297,36 @@
                             android:imeOptions="actionDone"/>
                     </LinearLayout>
 
+                    <!-- My telephone number (hidden - only for DEBUG (spoof threat)) -->
+                    <LinearLayout
+                        android:id="@+id/my_phone_number_container"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:visibility="gone"
+                        android:layout_marginBottom="12dp">
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/my_phone_number"
+                            android:textSize="14sp"
+                            android:layout_marginBottom="4dp"
+                            android:textColor="?android:attr/textColorPrimary"/>
+
+                        <EditText
+                            android:id="@+id/my_phone_number_input"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:hint="@string/my_phone_number_hint"
+                            android:inputType="phone"
+                            android:padding="12dp"
+                            android:textColor="@android:color/black"
+                            android:background="@drawable/rounded_edittext"
+                            android:imeOptions="actionDone"/>
+
+                    </LinearLayout>
+
                     <!-- Encryption -->
                     <LinearLayout
                         android:layout_width="match_parent"
@@ -468,9 +511,7 @@
                             android:layout_height="wrap_content"
                             android:layout_weight="1"
                             android:text="@string/notification_sound_title"
-                            android:textSize="14sp"
-                            android:clickable="true"
-                            android:focusable="true"/>
+                            android:textSize="14sp"/>
 
                         <!-- Nome suono -->
                         <TextView
@@ -478,6 +519,47 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:text="@string/default_sound"
+                            android:textSize="12sp"
+                            android:textColor="?android:attr/textColorSecondary"
+                            android:layout_marginEnd="8dp"/>
+
+                    </LinearLayout>
+
+                    <!-- Sound of the receipts -->
+                    <LinearLayout
+                        android:id="@+id/receipt_sound_container"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_marginBottom="8dp"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:background="?attr/selectableItemBackground">
+
+                        <!-- Left Icon -->
+                        <ImageView
+                            android:layout_width="24dp"
+                            android:layout_height="24dp"
+                            android:layout_marginEnd="12dp"
+                            android:src="@drawable/ic_speaker"
+                            android:contentDescription="@null"
+                            app:tint="?android:attr/textColorSecondary"/>
+
+                        <!-- Testo -->
+                        <TextView
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:text="@string/receipt_sound_title"
+                            android:textSize="14sp"/>
+
+                        <!-- Nome suono -->
+                        <TextView
+                            android:id="@+id/receipt_sound_name"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/receipt_sound_none"
                             android:textSize="12sp"
                             android:textColor="?android:attr/textColorSecondary"
                             android:layout_marginEnd="8dp"/>
@@ -620,6 +702,132 @@
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
                                 android:text="@string/allow_sending_receipts_description"
+                                android:textSize="11sp"
+                                android:textColor="?android:attr/textColorSecondary"
+                                android:layout_marginTop="2dp"/>
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <!-- SEEN MESSAGES -->
+                    <LinearLayout
+                        android:id="@+id/tell_seen_container"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_marginBottom="12dp"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:background="?attr/selectableItemBackground">
+
+                        <Switch
+                            android:id="@+id/tell_seen_toggle"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="12dp"/>
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="@string/tell_seen_title"
+                                android:textSize="14sp"
+                                android:clickable="true"
+                                android:focusable="true"/>
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="@string/tell_seen_description"
+                                android:textSize="11sp"
+                                android:textColor="?android:attr/textColorSecondary"
+                                android:layout_marginTop="2dp"/>
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <!-- FILES OUTSIDE THE CHAT -->
+                    <LinearLayout
+                        android:id="@+id/receive_outside_container"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_marginBottom="12dp"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:background="?attr/selectableItemBackground">
+
+                        <Switch
+                            android:id="@+id/receive_outside_toggle"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="12dp"/>
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="@string/receive_outside_title"
+                                android:textSize="14sp"
+                                android:clickable="true"
+                                android:focusable="true"/>
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="@string/receive_outside_description"
+                                android:textSize="11sp"
+                                android:textColor="?android:attr/textColorSecondary"
+                                android:layout_marginTop="2dp"/>
+                        </LinearLayout>
+                    </LinearLayout>
+
+                    <!-- PROGRESS OF THE ARRIVING FILES -->
+                    <LinearLayout
+                        android:id="@+id/show_file_reception_container"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="horizontal"
+                        android:gravity="center_vertical"
+                        android:layout_marginBottom="12dp"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:background="?attr/selectableItemBackground">
+
+                        <Switch
+                            android:id="@+id/show_file_reception_toggle"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginEnd="12dp"/>
+
+                        <LinearLayout
+                            android:layout_width="0dp"
+                            android:layout_height="wrap_content"
+                            android:layout_weight="1"
+                            android:orientation="vertical">
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="@string/show_file_reception_title"
+                                android:textSize="14sp"
+                                android:clickable="true"
+                                android:focusable="true"/>
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:text="@string/show_file_reception_description"
                                 android:textSize="11sp"
                                 android:textColor="?android:attr/textColorSecondary"
                                 android:layout_marginTop="2dp"/>

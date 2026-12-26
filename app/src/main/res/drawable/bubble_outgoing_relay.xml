@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Original outgoing bubble -->
+    <item>
+        <shape android:shape="rectangle">
+            <corners android:radius="8dp"/>
+            <solid android:color="@color/encrypted_message_outgoing"/>
+        </shape>
+    </item>
+    <!-- Subtle relay indicator bar at bottom -->
+    <item
+        android:bottom="0dp"
+        android:left="12dp"
+        android:right="12dp"
+        android:top="-2dp">
+        <shape android:shape="rectangle">
+            <solid android:color="#33FFFFFF"/>
+            <corners
+                android:bottomLeftRadius="2dp"
+                android:bottomRightRadius="2dp"/>
+        </shape>
+    </item>
+</layer-list>

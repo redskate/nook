@@ -10,6 +10,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import solutions.semweb.nook.ChatConversation
 import solutions.semweb.nook.ChatMessage
@@ -17,7 +19,15 @@ import solutions.semweb.nook.LogUtils
 import solutions.semweb.nook.PhoneUtils
 import solutions.semweb.nook.TrustedContact
 import solutions.semweb.nook.chat.ChatManager
+import solutions.semweb.nook.chat.ChatMessageView
+import solutions.semweb.nook.chat.SecureFiles
+import solutions.semweb.nook.chat.SentPhotos
 import solutions.semweb.nook.crypto.AppCryptoManager
+import solutions.semweb.nook.relaying.FileTransferManager
+import solutions.semweb.nook.relaying.WaitingFiles
+import solutions.semweb.nook.safeRun
+import solutions.semweb.nook.safeRunSuspend
+import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -28,6 +38,32 @@ class DatabaseActor private constructor(context: Context) {
     private val appContext: Context = context.applicationContext
     private val databaseManager by lazy {
         DatabaseManager.getInstance(appContext)
+    }
+
+    companion object {
+        private const val TAG = "DatabaseActor"
+
+        /** Read, change, write: two receipts arriving together must not delete each other */
+        val metadataLock = Mutex()
+
+        @Volatile
+        private var INSTANCE: DatabaseActor? = null
+
+        var onDatabaseTestFailed: ((String) -> Unit)? = null
+
+        fun getInstance(context: Context): DatabaseActor {
+            return INSTANCE ?: synchronized(this) {
+                INSTANCE ?: DatabaseActor(context.applicationContext).also {
+                    INSTANCE = it
+                    LogUtils.d(null, TAG, "✅ Singleton created")
+                }
+            }
+        }
+
+        fun reset() {
+            INSTANCE = null
+            onDatabaseTestFailed = null
+        }
     }
 
     // Thread dedicated to database
@@ -161,55 +197,47 @@ class DatabaseActor private constructor(context: Context) {
             return testResult.get()
         }
 
-        LogUtils.d(null,"DatabaseActor", "🧪 Test RUN ONCE...")
+        LogUtils.d(null, TAG, "🧪 Test RUN ONCE...")
 
-        return try {
+        return safeRun(TAG, appContext, defaultValue = false) {
             val testPassed = databaseManager.testDatabaseOperations(appContext)
 
             testResult.set(testPassed)
             isTested.set(true)
 
             if (testPassed) {
-                LogUtils.d(null,"DatabaseActor", "✅✅✅ DATABASE TEST PASSED!")
+                LogUtils.d(null, TAG, "✅✅✅ DATABASE TEST PASSED!")
             } else {
-                LogUtils.e("DatabaseActor", "❌❌❌ DATABASE TEST FAILED!")
+                LogUtils.e(TAG, "❌❌❌ DATABASE TEST FAILED!")
             }
 
             testPassed
-
-        } catch (e: Exception) {
-            LogUtils.e("DatabaseActor", "❌❌❌ ERRORE DURING DATABASE TEST", e)
-            testResult.set(false)
-            isTested.set(true)
-            false
         }
     }
 
     // ==================== ACTOR LOOP ====================
     private fun startActor() {
         if (isRunning.getAndSet(true)) {
-            LogUtils.d(null,"DatabaseActor", "⚠️ Actor already in execution")
+            LogUtils.d(null, TAG, "⚠️ Actor already in execution")
             return
         }
 
         actorScope.launch {
-            LogUtils.d(null,"DatabaseActor", "🚀 Actor started on thread: ${Thread.currentThread().name}")
+            LogUtils.d(null, TAG, "🚀 Actor started on thread: ${Thread.currentThread().name}")
 
             for (request in requestChannel) {
-                try {
-                    processRequest(request)
-                } catch (e: Exception) {
-                    LogUtils.e("DatabaseActor", "❌ Error processing request", e)
+                safeRun(TAG, appContext, onError = { e ->
+                    LogUtils.e(TAG, "❌ Error processing request", e)
                     completeRequestWithError(request, e)
+                }) {
+                    processRequest(request)
                 }
             }
 
-            LogUtils.d(null,"DatabaseActor", "🛑 Actor stopped")
+            LogUtils.d(null, TAG, "🛑 Actor stopped")
             isRunning.set(false)
         }
     }
-
-    // In DatabaseActor.kt - Replace the entire processRequest method
 
     private suspend fun processRequest(request: DatabaseRequest) {
         when (request) {
@@ -369,45 +397,121 @@ class DatabaseActor private constructor(context: Context) {
         }
     }
 
+    /** Together with the messages also their files disappear, except those in the public Documents/nook */
+    private fun deleteFilesOf(messages: List<ChatMessageEntity>) {
+        for (entity in messages) {
+            safeRun(TAG, appContext) {
+                val message = ChatMessageView(entity.toDomain(appContext))
+                if (message.isFile) {
+                    if (message.isWaiting) {
+                        WaitingFiles.getInstance(appContext).remove(entity.id)
+                        FileTransferManager.getInstance(appContext).cancelWaiting(entity.id)
+                    }
+                    SecureFiles.delete(appContext, message.fileId)
+                    SentPhotos.delete(appContext, message.fileId)
+                    val cache = appContext.cacheDir.canonicalPath + File.separator
+                    listOfNotNull(message.filePath, message.previewPath).map { File(it) }
+                        .filter { it.canonicalPath.startsWith(cache) }
+                        .forEach { it.delete() }
+                }
+            }
+        }
+    }
+
     /**
      * Deletes a message in database using long ID
      */
     suspend fun deleteMessageByIdUsingDatabaseManager(messageId: Long): Boolean {
         return withContext(Dispatchers.IO) {
-            try {
-                LogUtils.d(null, "DatabaseActor", "🗑️ Deleting message ID Long: $messageId")
+            safeRun(TAG, appContext, defaultValue = false) {
+                LogUtils.d(null, TAG, "🗑️ Deleting message ID Long: $messageId")
 
                 val messageDao = databaseManager.database.chatMessageDao()
+                deleteFilesOf(listOfNotNull(messageDao.findById(messageId)))
                 val rowsDeleted = messageDao.deleteById(messageId)
 
                 if (rowsDeleted > 0) {
-                    LogUtils.d(null, "DatabaseActor", "✅ Message $messageId deleted")
+                    LogUtils.d(null, TAG, "✅ Message $messageId deleted")
                     true
                 } else {
                     // Fallback: search for ID
                     val messageEntity = messageDao.findById(messageId)
                     if (messageEntity != null) {
                         messageDao.delete(messageEntity)
-                        LogUtils.d(null, "DatabaseActor", "✅ Message $messageId deleted (via find)")
+                        LogUtils.d(null, TAG, "✅ Message $messageId deleted (via find)")
                         true
                     } else {
-                        LogUtils.e("DatabaseActor", "❌ Message $messageId not found")
+                        LogUtils.e(TAG, "❌ Message $messageId not found")
                         false
                     }
                 }
-            } catch (e: Exception) {
-                LogUtils.e("DatabaseActor", "❌ Error deleting message Long", e)
-                false
             }
         }
     }
+
+    /**
+     * Update message metadata by message ID
+     * @param messageId The database ID of the message
+     * @param metadata The new metadata to merge with existing
+     * @return true if successful, false otherwise
+     */
+    suspend fun updateMessageMetadata(messageId: Long, metadata: Map<String, String>): Boolean {
+        return withContext(Dispatchers.IO) {
+            metadataLock.withLock { writeMetadata(messageId, metadata) }
+        }
+    }
+
+    private suspend fun writeMetadata(messageId: Long, metadata: Map<String, String>): Boolean {
+        return withContext(Dispatchers.IO) {
+            safeRun(TAG, appContext, defaultValue = false) {
+                LogUtils.d(null, TAG, "📝 Updating metadata for message ID: $messageId")
+
+                // Find the existing message
+                val existingEntity = databaseManager.database.chatMessageDao().findById(messageId)
+
+                if (existingEntity == null) {
+                    LogUtils.e(TAG, "❌ Message not found for metadata update: $messageId")
+                    return@safeRun false
+                }
+
+                // Get existing metadata
+                // If they cannot be read, an exception: with an empty map the old ones would be overwritten,
+                // and with them the key of the file
+                val existingMetadata: Map<String, String> = if (existingEntity.metadataJson.isNullOrEmpty()) {
+                    emptyMap()
+                } else {
+                    val decryptedJson = AppCryptoManager.decrypt64Value(existingEntity.metadataJson)
+                    @Suppress("UNCHECKED_CAST")
+                    gson.fromJson(decryptedJson, Map::class.java) as Map<String, String>
+                }
+
+                // Merge existing metadata with new metadata
+                val mergedMetadata = existingMetadata.toMutableMap()
+                mergedMetadata.putAll(metadata)
+
+                // Convert to JSON and encrypt
+                val metadataJson = gson.toJson(mergedMetadata)
+                val encryptedMetadata = AppCryptoManager.encrypt64Value(metadataJson)
+
+                // Update the entity
+                val updatedEntity = existingEntity.copy(metadataJson = encryptedMetadata)
+
+                // Save to database
+                databaseManager.database.chatMessageDao().update(updatedEntity)
+
+                LogUtils.d(null, TAG, "✅ Metadata updated for message $messageId: $metadata")
+                true
+            }
+        }
+    }
+
     /**
      * Delete a message by finding it through metadata
      */
     private suspend fun deleteMessageByMetadataInternal(metadataKey: String, metadataValue: String): Boolean {
         return withContext(Dispatchers.IO) {
-            try {
-                LogUtils.d(appContext, "DatabaseActor",
+            safeRun(TAG, appContext, defaultValue = false) {
+                LogUtils.d(appContext, TAG,
                     "🗑️ Looking for message to delete with $metadataKey = $metadataValue")
 
                 // Get all messages with metadata
@@ -417,20 +521,17 @@ class DatabaseActor private constructor(context: Context) {
 
                 // Find the message with matching metadata
                 for (entity in allMessages) {
-                    try {
+                    safeRun(TAG, appContext) {
                         if (entity.metadataJson != null) {
                             val decryptedJson = AppCryptoManager.decrypt64Value(entity.metadataJson)
                             val metadata = gson.fromJson(decryptedJson, Map::class.java) as Map<String, String>
 
                             if (metadata[metadataKey] == metadataValue) {
                                 messageFound = entity
-                                LogUtils.d(appContext, "DatabaseActor",
+                                LogUtils.d(appContext, TAG,
                                     "✅ Found message with metadata: ${entity.id}")
-                                break
                             }
                         }
-                    } catch (e: Exception) {
-                        // Skip if metadata can't be decrypted
                     }
                 }
 
@@ -440,22 +541,17 @@ class DatabaseActor private constructor(context: Context) {
                         .deleteById(messageFound.id)
 
                     if (rowsDeleted > 0) {
-                        LogUtils.d(appContext, "DatabaseActor",
+                        LogUtils.d(appContext, TAG,
                             "✅ Deleted message: ${messageFound.id}")
                         true
                     } else {
                         false
                     }
                 } else {
-                    LogUtils.d(appContext, "DatabaseActor",
+                    LogUtils.d(appContext, TAG,
                         "❌ No message found with $metadataKey = $metadataValue")
                     false
                 }
-
-            } catch (e: Exception) {
-                LogUtils.e(appContext, "DatabaseActor",
-                    "❌ Error deleting message by metadata", e)
-                false
             }
         }
     }
@@ -465,12 +561,9 @@ class DatabaseActor private constructor(context: Context) {
      */
     suspend fun findMessageById(messageId: Long): ChatMessage? {
         return withContext(Dispatchers.IO) {
-            try {
+            safeRun(TAG, appContext, defaultValue = null) {
                 val entity = databaseManager.database.chatMessageDao().findById(messageId)
                 entity?.toDomain(appContext)
-            } catch (e: Exception) {
-                LogUtils.e(appContext, "DatabaseActor", "Error finding message by ID", e)
-                null
             }
         }
     }
@@ -481,14 +574,14 @@ class DatabaseActor private constructor(context: Context) {
     suspend fun updateMessage(message: ChatMessage): Boolean {
         waitForInitialization()
         return withContext(Dispatchers.IO) {
-            try {
-                LogUtils.d(null, "DatabaseActor", "📝 Updating message ID: ${message.id}")
+            safeRun(TAG, appContext, defaultValue = false) {
+                LogUtils.d(null, TAG, "📝 Updating message ID: ${message.id}")
 
                 // Find the conversation to get conversationId
                 val conversation = getChatConversation(message.sender)
                 if (conversation == null) {
-                    LogUtils.e("DatabaseActor", "❌ Conversation not found for message")
-                    return@withContext false
+                    LogUtils.e(TAG, "❌ Conversation not found for message")
+                    return@safeRun false
                 }
 
                 // Get existing entity to preserve conversationId
@@ -496,8 +589,8 @@ class DatabaseActor private constructor(context: Context) {
                     .findById(message.id)
 
                 if (existingEntity == null) {
-                    LogUtils.e("DatabaseActor", "❌ Message not found for update: ${message.id}")
-                    return@withContext false
+                    LogUtils.e(TAG, "❌ Message not found for update: ${message.id}")
+                    return@safeRun false
                 }
 
                 // Create updated entity with same conversationId
@@ -510,12 +603,8 @@ class DatabaseActor private constructor(context: Context) {
                 // Update in database
                 databaseManager.database.chatMessageDao().update(updatedEntity)
 
-                LogUtils.d(null, "DatabaseActor", "✅ Message ${message.id} updated")
+                LogUtils.d(null, TAG, "✅ Message ${message.id} updated")
                 true
-
-            } catch (e: Exception) {
-                LogUtils.e("DatabaseActor", "❌ Error updating message", e)
-                false
             }
         }
     }
@@ -524,17 +613,16 @@ class DatabaseActor private constructor(context: Context) {
      * Internal implementation that actually does the database work
      * @return The generated database ID, or -1 if failed
      */
-
     private suspend fun addMessageToConversationInternal(phoneNumber: String, message: ChatMessage): Long {
         return withContext(Dispatchers.IO) {
-            try {
-                LogUtils.d(null, "DatabaseActor", "🔍 Adding message to conversation for: $phoneNumber")
-                LogUtils.d(null, "DatabaseActor", "📝 Message temp ID: ${message.id}, text: ${message.text.take(30)}...")
+            safeRun(TAG, appContext, defaultValue = -1L) {
+                LogUtils.d(null, TAG, "🔍 Adding message to conversation for: $phoneNumber")
+                LogUtils.d(null, TAG, "📝 Message temp ID: ${message.id}, text: ${message.text.take(30)}...")
 
                 // Find or create conversation
                 val conversation = findOrCreateConversation(phoneNumber, message)
 
-                LogUtils.d(null, "DatabaseActor", "✅ Using conversation ID: ${conversation.id}")
+                LogUtils.d(null, TAG, "✅ Using conversation ID: ${conversation.id}")
 
                 // Create message entity
                 val messageEntity = ChatMessageEntity.fromDomain(message, conversation.id, appContext)
@@ -542,17 +630,13 @@ class DatabaseActor private constructor(context: Context) {
                 // Insert and get the generated ID
                 val generatedId = databaseManager.database.chatMessageDao().insert(messageEntity)
 
-                LogUtils.d(null, "DatabaseActor",
+                LogUtils.d(null, TAG,
                     "✅✅✅ Message saved with generated ID: $generatedId (original temp ID: ${message.id})")
 
                 // Update conversation last message info
                 updateConversationLastMessage(conversation, message)
 
                 generatedId  // Return the generated ID
-
-            } catch (e: Exception) {
-                LogUtils.e("DatabaseActor", "❌ Error adding message to conversation", e)
-                -1L  // Return -1 to indicate failure
             }
         }
     }
@@ -564,7 +648,7 @@ class DatabaseActor private constructor(context: Context) {
         val normalizedNumber = PhoneUtils.normalizePhoneNumber(phoneNumber)
         val phoneHash = AppCryptoManager.encrypt64Key(normalizedNumber)
 
-        LogUtils.d(null, "DatabaseActor", "🔑 Looking for conversation with hash: ${phoneHash.take(30)}...")
+        LogUtils.d(null, TAG, "🔑 Looking for conversation with hash: ${phoneHash.take(30)}...")
 
         // Try to find existing conversation
         var conversation = databaseManager.database.chatConversationDao()
@@ -579,7 +663,7 @@ class DatabaseActor private constructor(context: Context) {
 
         if (conversation == null) {
             // Create new conversation if not found
-            LogUtils.d(null, "DatabaseActor", "➕ Creating new conversation for: $normalizedNumber")
+            LogUtils.d(null, TAG, "➕ Creating new conversation for: $normalizedNumber")
 
             val chatManager = ChatManager(appContext)
             val contactName = chatManager.getContactNameFromPhone(normalizedNumber)
@@ -605,21 +689,14 @@ class DatabaseActor private constructor(context: Context) {
                     .findByPhoneNumber(AppCryptoManager.encrypt64Value(normalizedNumber))
                         ?: throw IllegalStateException("Failed to create conversation")
 
-            LogUtils.d(null, "DatabaseActor", "✅ New conversation created with ID: ${conversation.id}")
+            LogUtils.d(null, TAG, "✅ New conversation created with ID: ${conversation.id}")
         } else {
-            LogUtils.d(null, "DatabaseActor", "✅ Found existing conversation with ID: ${conversation.id}")
+            LogUtils.d(null, TAG, "✅ Found existing conversation with ID: ${conversation.id}")
         }
 
         return conversation
     }
 
-// In DatabaseActor.kt - Add this method
-
-    /**
-     * Mark a message as sent by its database ID
-     * @param messageId The database ID of the message to mark as sent
-     * @return true if successful, false otherwise
-     */
     /**
      * Mark a message as sent by its database ID
      * @param messageId The database ID of the message to mark as sent
@@ -627,8 +704,8 @@ class DatabaseActor private constructor(context: Context) {
      */
     suspend fun markMessageAsSent(messageId: Long): Boolean {
         return withContext(Dispatchers.IO) {
-            try {
-                LogUtils.d(null, "DatabaseActor", "✉️ Marking message as sent by ID: $messageId")
+            safeRun(TAG, appContext, defaultValue = false) {
+                LogUtils.d(null, TAG, "✉️ Marking message as sent by ID: $messageId")
 
                 // Find the message by its database ID
                 val messageEntity = databaseManager.database.chatMessageDao().findById(messageId)
@@ -638,25 +715,41 @@ class DatabaseActor private constructor(context: Context) {
                     val updatedEntity = messageEntity.copy(isSent = true)
                     databaseManager.database.chatMessageDao().update(updatedEntity)
 
-                    LogUtils.d(null, "DatabaseActor", "✅ Message $messageId marked as sent successfully")
+                    LogUtils.d(null, TAG, "✅ Message $messageId marked as sent successfully")
                     true
                 } else {
-                    LogUtils.w(null, "DatabaseActor", "⚠️ Message $messageId not found")
+                    LogUtils.w(null, TAG, "⚠️ Message $messageId not found")
                     false
                 }
-            } catch (e: Exception) {
-                LogUtils.e("DatabaseActor", "❌ Error marking message as sent", e)
-                false
             }
         }
     }
 
-
     /**
      * Update conversation with last message info
      */
+    /** Deletes a received message, and in the list of the chats shows again the one before */
+    suspend fun withdrawMessage(messageId: Long) {
+        withContext(Dispatchers.IO) {
+            safeRun(TAG, appContext) {
+                val messages = databaseManager.database.chatMessageDao()
+                val message = messages.findById(messageId) ?: return@safeRun
+                messages.deleteById(messageId)
+
+                val conversations = databaseManager.database.chatConversationDao()
+                val conversation = conversations.findById(message.conversationId) ?: return@safeRun
+                val last = messages.getLatestMessages(message.conversationId, 1).firstOrNull()
+                conversations.update(conversation.copy(
+                    lastMessage = last?.text ?: "",         // both are encrypted in the same way
+                    lastTimestamp = last?.timestamp ?: conversation.lastTimestamp,
+                    unreadCount = maxOf(0, conversation.unreadCount - 1)
+                ))
+            }
+        }
+    }
+
     private suspend fun updateConversationLastMessage(conversation: ChatConversationEntity, message: ChatMessage) {
-        try {
+        safeRun(TAG, appContext) {
             val updatedEntity = conversation.copy(
                 lastMessage = AppCryptoManager.encrypt64Value(message.text),
                 lastTimestamp = message.timestamp,
@@ -664,14 +757,12 @@ class DatabaseActor private constructor(context: Context) {
                 updatedAt = System.currentTimeMillis()
             )
             databaseManager.database.chatConversationDao().update(updatedEntity)
-            LogUtils.d(null, "DatabaseActor", "✅ Updated conversation last message")
-        } catch (e: Exception) {
-            LogUtils.e("DatabaseActor", "❌ Error updating conversation last message", e)
+            LogUtils.d(null, TAG, "✅ Updated conversation last message")
         }
     }
 
     private fun saveMessageToEntity(entity: ChatConversationEntity, message: ChatMessage): Boolean {
-        return try {
+        return safeRun(TAG, appContext, defaultValue = false) {
             val messageEntity = ChatMessageEntity.fromDomain(message, entity.id, appContext)
 
             val existingMessage = databaseManager.database.chatMessageDao()
@@ -679,7 +770,7 @@ class DatabaseActor private constructor(context: Context) {
 
             if (existingMessage == null) {
                 val newId = databaseManager.database.chatMessageDao().insert(messageEntity)
-                LogUtils.d(null,"DatabaseActor", "💾 Message saved in db with ID: $newId")
+                LogUtils.d(null, TAG, "💾 Message saved in db with ID: $newId")
 
                 entity.lastMessage = AppCryptoManager.encrypt64Value(message.text)
                 entity.lastTimestamp = message.timestamp
@@ -688,22 +779,19 @@ class DatabaseActor private constructor(context: Context) {
                 }
                 databaseManager.database.chatConversationDao().update(entity)
 
-                LogUtils.d(null,"DatabaseActor", "✅✅✅ MESSAGE SAVED WITH SUCCESS!")
+                LogUtils.d(null, TAG, "✅✅✅ MESSAGE SAVED WITH SUCCESS!")
                 true
             } else {
-                Log.w("DatabaseActor", "⚠️ Message already existing (ID: ${messageEntity.id})")
+                Log.w(TAG, "⚠️ Message already existing (ID: ${messageEntity.id})")
                 true
             }
-        } catch (e: Exception) {
-            LogUtils.e("DatabaseActor", "❌ Error saving message", e)
-            false
         }
     }
 
     private suspend fun createNewConversationForMessage(phoneNumber: String, message: ChatMessage): Long {
         return withContext(Dispatchers.IO) {
-            try {
-                LogUtils.d(null, "DatabaseActor", "🔨 Create new conversation for: $phoneNumber")
+            safeRun(TAG, appContext, defaultValue = -1L) {
+                LogUtils.d(null, TAG, "🔨 Create new conversation for: $phoneNumber")
 
                 val normalizedNumber = PhoneUtils.normalizePhoneNumber(phoneNumber)
                 val formattedNumber = formatPhoneNumberForDisplay(normalizedNumber)
@@ -726,73 +814,63 @@ class DatabaseActor private constructor(context: Context) {
                 // We need to call it properly within the coroutine context
                 this@DatabaseActor.saveChatConversation(newConversation)
 
-                LogUtils.d(null, "DatabaseActor", "✅ New conversation created with number: $normalizedNumber")
+                LogUtils.d(null, TAG, "✅ New conversation created with number: $normalizedNumber")
 
                 // Now try to add the message to the new conversation
                 // Call the internal method recursively - it's also suspend
                 addMessageToConversationInternal(normalizedNumber, message)
-
-            } catch (e: Exception) {
-                LogUtils.e("DatabaseActor", "❌ Error creating new conversation", e)
-                -1L
             }
         }
     }
 
     private fun deleteChatConversationByContactNameInternal(contactName: String): Boolean {
-        return try {
-            LogUtils.d(null, "DatabaseActor", "🗑️ Deleting chat for contactName (decrypted): $contactName")
+        return safeRun(TAG, appContext, defaultValue = false) {
+            LogUtils.d(null, TAG, "🗑️ Deleting chat for contactName (decrypted): $contactName")
             // Get all conversation to be sure to find the right one
             val allConversations = databaseManager.database.chatConversationDao().getAll()
-            LogUtils.d(null, "DatabaseActor", "📊 Total chats in DB: ${allConversations.size}")
+            LogUtils.d(null, TAG, "📊 Total chats in DB: ${allConversations.size}")
 
             var foundEntity: ChatConversationEntity? = null
 
             // Scan and compare every contact_name for comparison
             for (conv in allConversations) {
-                try {
+                safeRun(TAG, appContext) {
                     val decryptedContactName = conv.contactName?.let {
                         AppCryptoManager.decrypt64Value(it)
                     }
                     if (decryptedContactName == contactName) {
                         foundEntity = conv
-                        LogUtils.d(null, "DatabaseActor", "  ✅✅✅ FOUND! ID: ${conv.id}")
-                        break
+                        LogUtils.d(null, TAG, "  ✅✅✅ FOUND! ID: ${conv.id}")
                     }
-                } catch (e: Exception) {
-                    // Ignora errori di decifratura
-                    LogUtils.d(null, "DatabaseActor", "  ❌ Error Decryptingconversation ${conv.id}")
                 }
             }
 
             // if found, delete
             foundEntity?.let { entity ->
                 // First delete the messages
+                deleteFilesOf(databaseManager.database.chatMessageDao().getByConversation(entity.id))
                 databaseManager.database.chatMessageDao().deleteByConversation(entity.id)
 
                 // Then the conversation itsself
                 if (!entity.phoneHash.isNullOrEmpty()) {
                     databaseManager.database.chatConversationDao().deleteByPhoneHash(entity.phoneHash)
-                    LogUtils.d(null, "DatabaseActor", "✅ Chat deleted via phone_hash: ${entity.phoneHash}")
+                    LogUtils.d(null, TAG, "✅ Chat deleted via phone_hash: ${entity.phoneHash}")
                 } else {
                     // Fallback: delete per ID
                     databaseManager.database.chatConversationDao().delete(entity)
-                    LogUtils.d(null, "DatabaseActor", "✅ Chat deleted via entity delete")
+                    LogUtils.d(null, TAG, "✅ Chat deleted via entity delete")
                 }
 
-                return true
+                return@safeRun true
             }
 
-            LogUtils.d(null, "DatabaseActor", "❌ No conversation found with contactName: $contactName")
-            false
-
-        } catch (e: Exception) {
-            LogUtils.e("DatabaseActor", "❌ Error deletingconversation via contactName", e)
+            LogUtils.d(null, TAG, "❌ No conversation found with contactName: $contactName")
             false
         }
     }
+
     private fun deleteChatConversationInternal(phoneNumber: String): Boolean {
-        return try {
+        return safeRun(TAG, appContext, defaultValue = false) {
             val phoneHash = AppCryptoManager.encrypt64Key(phoneNumber)
 
             // Search for conversation
@@ -801,12 +879,13 @@ class DatabaseActor private constructor(context: Context) {
 
             conversationEntity?.let { entity ->
                 // First delete its messages
+                deleteFilesOf(databaseManager.database.chatMessageDao().getByConversation(entity.id))
                 databaseManager.database.chatMessageDao().deleteByConversation(entity.id)
 
                 // Then the conversation itself
                 databaseManager.database.chatConversationDao().deleteByPhoneHash(phoneHash)
 
-                LogUtils.d(null,"DatabaseActor", "✅ Chat deleted: $phoneNumber")
+                LogUtils.d(null, TAG, "✅ Chat deleted: $phoneNumber")
                 true
             } ?: run {
                 // Fallback: try with old method
@@ -815,19 +894,17 @@ class DatabaseActor private constructor(context: Context) {
                     .findByPhoneNumber(encryptedPhone)
 
                 entityByPhone?.let { entity ->
+                    deleteFilesOf(databaseManager.database.chatMessageDao().getByConversation(entity.id))
                     databaseManager.database.chatMessageDao().deleteByConversation(entity.id)
                     databaseManager.database.chatConversationDao().deleteByPhoneNumber(encryptedPhone)
 
-                    LogUtils.d(null,"DatabaseActor", "✅ Chat deleted with fallback: $phoneNumber")
+                    LogUtils.d(null, TAG, "✅ Chat deleted with fallback: $phoneNumber")
                     true
                 } ?: run {
-                    LogUtils.e("DatabaseActor", "❌ Conversation not found for: $phoneNumber")
+                    LogUtils.e(TAG, "❌ Conversation not found for: $phoneNumber")
                     false
                 }
             }
-        } catch (e: Exception) {
-            LogUtils.e("DatabaseActor", "❌ Error deleting chat", e)
-            false
         }
     }
 
@@ -857,8 +934,6 @@ class DatabaseActor private constructor(context: Context) {
     }
 
     // ==================== PUBLIC API (SUSPEND) ====================
-
-    // Add these methods to the DatabaseActor class
 
     /**
      * Find a message by its metadata
@@ -906,26 +981,21 @@ class DatabaseActor private constructor(context: Context) {
     suspend fun deleteDummyMessage(messageId: Long): Boolean {
         waitForInitialization()
         return withContext(Dispatchers.IO) {
-            try {
-                LogUtils.d(appContext, "DatabaseActor", "🗑️ Deleting dummy message: $messageId")
+            safeRun(TAG, appContext, defaultValue = false) {
+                LogUtils.d(appContext, TAG, "🗑️ Deleting dummy message: $messageId")
 
                 val rowsDeleted = databaseManager.database.chatMessageDao().deleteById(messageId)
 
                 if (rowsDeleted > 0) {
-                    LogUtils.d(appContext, "DatabaseActor", "✅ Dummy message deleted")
+                    LogUtils.d(appContext, TAG, "✅ Dummy message deleted")
                     true
                 } else {
-                    LogUtils.w(appContext, "DatabaseActor", "⚠️ Dummy message not found")
+                    LogUtils.w(appContext, TAG, "⚠️ Dummy message not found")
                     false
                 }
-
-            } catch (e: Exception) {
-                LogUtils.e(appContext, "DatabaseActor", "❌ Error deleting dummy message", e)
-                false
             }
         }
     }
-
 
     suspend fun updateChatName(phoneNumber: String, newName: String): Boolean {
         waitForInitialization()
@@ -1010,6 +1080,7 @@ class DatabaseActor private constructor(context: Context) {
         requestChannel.send(DatabaseRequest.DeleteChatConversationByContactName(contactName, reply))
         return reply.await()
     }
+
     suspend fun getSetting(key: String, defaultValue: String = ""): String {
         waitForInitialization()
         val reply = CompletableDeferred<String>()
@@ -1045,10 +1116,8 @@ class DatabaseActor private constructor(context: Context) {
         return reply.await()
     }
 
-
-
     private fun findConversationForMessages(phoneNumber: String): ChatConversationEntity? {
-        return try {
+        return safeRun(TAG, appContext, defaultValue = null) {
             val normalizedNumber = PhoneUtils.normalizePhoneNumber(phoneNumber)
             val phoneHash = AppCryptoManager.encrypt64Key(normalizedNumber)
 
@@ -1064,9 +1133,6 @@ class DatabaseActor private constructor(context: Context) {
             }
 
             entity
-        } catch (e: Exception) {
-            LogUtils.e("DatabaseActor", "❌ Errore ricerca conversazione", e)
-            null
         }
     }
 
@@ -1076,15 +1142,12 @@ class DatabaseActor private constructor(context: Context) {
     suspend fun countMessagesForConversationId(conversationId: Long): Int {
         waitForInitialization()
         return withContext(Dispatchers.IO) {
-            try {
+            safeRun(TAG, appContext, defaultValue = 0) {
                 val count = databaseManager.database.chatMessageDao()
                     .countByConversation(conversationId)
-                LogUtils.d(appContext, "DatabaseActor",
+                LogUtils.d(appContext, TAG,
                     "📊 countMessagesForConversationId: ID=$conversationId, count=$count")
                 count
-            } catch (e: Exception) {
-                LogUtils.e("DatabaseActor", "❌ Error countMessagesForConversationId", e)
-                0
             }
         }
     }
@@ -1095,24 +1158,18 @@ class DatabaseActor private constructor(context: Context) {
     suspend fun getLatestMessagesByConversationId(conversationId: Long, limit: Int): List<ChatMessage> {
         waitForInitialization()
         return withContext(Dispatchers.IO) {
-            try {
+            safeRun(TAG, appContext, defaultValue = emptyList()) {
                 val messageEntities = databaseManager.database.chatMessageDao()
                     .getLatestMessages(conversationId, limit)
 
                 // Decrypt
                 val messages = messageEntities.mapNotNull { entity ->
-                    try {
+                    safeRun(TAG, appContext, defaultValue = null) {
                         entity.toDomain(appContext)
-                    } catch (e: Exception) {
-                        null
                     }
                 }.reversed()
 
                 messages
-
-            } catch (e: Exception) {
-                LogUtils.e("DatabaseActor", "❌ Error getLatestMessagesByConversationId", e)
-                emptyList()
             }
         }
     }
@@ -1123,28 +1180,21 @@ class DatabaseActor private constructor(context: Context) {
     suspend fun getOlderMessagesByConversationId(conversationId: Long, limit: Int, offset: Int): List<ChatMessage> {
         waitForInitialization()
         return withContext(Dispatchers.IO) {
-            try {
+            safeRun(TAG, appContext, defaultValue = emptyList()) {
                 val messageEntities = databaseManager.database.chatMessageDao()
                     .getOlderMessages(conversationId, limit, offset)
 
                 // Decrypt
                 val messages = messageEntities.mapNotNull { entity ->
-                    try {
+                    safeRun(TAG, appContext, defaultValue = null) {
                         entity.toDomain(appContext)
-                    } catch (e: Exception) {
-                        null
                     }
                 }
 
                 messages
-
-            } catch (e: Exception) {
-                LogUtils.e("DatabaseActor", "❌ Error getOlderMessagesByConversationId", e)
-                emptyList()
             }
         }
     }
-
 
     /**
      * Gets all messages for a certain conv. Mainly for chat import/export
@@ -1152,30 +1202,32 @@ class DatabaseActor private constructor(context: Context) {
     suspend fun getAllMessagesForConversation(phoneNumber: String): List<ChatMessage> {
         waitForInitialization()
         return withContext(Dispatchers.IO) {
-            try {
-                LogUtils.d(appContext, "DatabaseActor", "🔍 getAllMessagesForConversation for: $phoneNumber")
+            safeRun(TAG, appContext, defaultValue = emptyList()) {
+                LogUtils.d(appContext, TAG, "🔍 getAllMessagesForConversation for: $phoneNumber")
 
                 // Find the conversation
                 val conversation = findConversationForMessages(phoneNumber)
 
                 if (conversation != null) {
-                    LogUtils.d(appContext, "DatabaseActor", "✅ Conversation found, ID: ${conversation.id}")
+                    LogUtils.d(appContext, TAG, "✅ Conversation found, ID: ${conversation.id}")
 
                     // Get all messages
                     val messageEntities = databaseManager.database.chatMessageDao()
                         .getByConversation(conversation.id)
 
-                    LogUtils.d(appContext, "DatabaseActor", "📊 Total messages in DB: ${messageEntities.size}")
+                    LogUtils.d(appContext, TAG, "📊 Total messages in DB: ${messageEntities.size}")
 
                     // Decrypt and convert
                     val messages = mutableListOf<ChatMessage>()
 
                     for (messageEntity in messageEntities) {
-                        try {
-                            val message = messageEntity.toDomain(appContext)
+                        val message = safeRun(TAG, appContext, defaultValue = null) {
+                            messageEntity.toDomain(appContext)
+                        }
+
+                        if (message != null) {
                             messages.add(message)
-                        } catch (e: Exception) {
-                            LogUtils.e("DatabaseActor", "❌ ERROR DECRYPTING MESSAGE", e)
+                        } else {
                             // Add an error message for traceability
                             messages.add(
                                 ChatMessage(
@@ -1184,25 +1236,19 @@ class DatabaseActor private constructor(context: Context) {
                                     sender = "system",
                                     timestamp = messageEntity.timestamp,
                                     isDecoded = false,
-                                    isOutgoing = false,
-                                    isYMessage = false,
-                                    isSent = true
+                                    isSent = true,
                                 )
                             )
                         }
                     }
 
-                    LogUtils.d(appContext, "DatabaseActor", "✅ Decrypted messages: ${messages.size}")
+                    LogUtils.d(appContext, TAG, "✅ Decrypted messages: ${messages.size}")
                     messages
 
                 } else {
-                    LogUtils.w(appContext, "DatabaseActor", "⚠️ Conversation not found for: $phoneNumber")
+                    LogUtils.w(appContext, TAG, "⚠️ Conversation not found for: $phoneNumber")
                     emptyList()
                 }
-
-            } catch (e: Exception) {
-                LogUtils.e("DatabaseActor", "❌ Error getAllMessagesForConversation", e)
-                emptyList()
             }
         }
     }
@@ -1213,22 +1259,18 @@ class DatabaseActor private constructor(context: Context) {
     suspend fun getMessagesInTimeRange(phoneNumber: String, startTime: Long, endTime: Long): List<ChatMessage> {
         waitForInitialization()
         return withContext(Dispatchers.IO) {
-            try {
-                LogUtils.d(appContext, "DatabaseActor", "📅 Getting messages in range for: $phoneNumber")
+            safeRun(TAG, appContext, defaultValue = emptyList()) {
+                LogUtils.d(appContext, TAG, "📅 Getting messages in range for: $phoneNumber")
 
                 val conversation = findConversationForMessages(phoneNumber)
 
                 if (conversation != null) {
-                    LogUtils.d(appContext, "DatabaseActor", "✅ Conversation found, ID: ${conversation.id}")
+                    LogUtils.d(appContext, TAG, "✅ Conversation found, ID: ${conversation.id}")
                     getMessagesForConversationById(conversation.id, startTime, endTime)
                 } else {
-                    LogUtils.w(appContext, "DatabaseActor", "⚠️ Conversation not found for: $phoneNumber")
+                    LogUtils.w(appContext, TAG, "⚠️ Conversation not found for: $phoneNumber")
                     emptyList()
                 }
-
-            } catch (e: Exception) {
-                LogUtils.e("DatabaseActor", "❌ Critical error getMessagesInTimeRange", e)
-                emptyList()
             }
         }
     }
@@ -1242,23 +1284,25 @@ class DatabaseActor private constructor(context: Context) {
         endTime: Long
     ): List<ChatMessage> {
         return withContext(Dispatchers.IO) {
-            try {
-                LogUtils.d(appContext, "DatabaseActor", "📊 Query messages for conv ID: $conversationId, range: $startTime-$endTime")
+            safeRun(TAG, appContext, defaultValue = emptyList()) {
+                LogUtils.d(appContext, TAG, "📊 Query messages for conv ID: $conversationId, range: $startTime-$endTime")
 
                 val messageEntities = databaseManager.database.chatMessageDao()
                     .getMessagesInTimeRange(conversationId, startTime, endTime)
 
-                LogUtils.d(appContext, "DatabaseActor", "✅ Messages found in range: ${messageEntities.size}")
+                LogUtils.d(appContext, TAG, "✅ Messages found in range: ${messageEntities.size}")
 
                 // Decrypt and convert
                 val messages = mutableListOf<ChatMessage>()
 
                 for (messageEntity in messageEntities) {
-                    try {
-                        val message = messageEntity.toDomain(appContext)
+                    val message = safeRun(TAG, appContext, defaultValue = null) {
+                        messageEntity.toDomain(appContext)
+                    }
+
+                    if (message != null) {
                         messages.add(message)
-                    } catch (e: Exception) {
-                        LogUtils.e("DatabaseActor", "❌ Error decrypting message", e)
+                    } else {
                         // Add error message for traceability
                         messages.add(
                             ChatMessage(
@@ -1267,20 +1311,14 @@ class DatabaseActor private constructor(context: Context) {
                                 sender = "system",
                                 timestamp = messageEntity.timestamp,
                                 isDecoded = false,
-                                isOutgoing = false,
-                                isYMessage = false,
-                                isSent = true
+                                isSent = true,
                             )
                         )
                     }
                 }
 
-                LogUtils.d(appContext, "DatabaseActor", "✅ Decrypted messages: ${messages.size}")
+                LogUtils.d(appContext, TAG, "✅ Decrypted messages: ${messages.size}")
                 messages
-
-            } catch (e: Exception) {
-                LogUtils.e("DatabaseActor", "❌ Error getMessagesForConversationById", e)
-                emptyList()
             }
         }
     }
@@ -1343,7 +1381,7 @@ class DatabaseActor private constructor(context: Context) {
     // Add this helper function to wait for initialization
     private suspend fun waitForInitialization() {
         if (!isReady) {
-            LogUtils.d(null, "DatabaseActor", "⏳ Waiting for database initialization...")
+            LogUtils.d(null, TAG, "⏳ Waiting for database initialization...")
             // Simple loop - check every 100ms for up to 30 seconds
             var attempts = 0
             while (!isReady && attempts < 300) { // 300 * 100ms = 30 seconds
@@ -1351,9 +1389,9 @@ class DatabaseActor private constructor(context: Context) {
                 attempts++
             }
             if (!isReady) {
-                LogUtils.e("DatabaseActor", "⚠️ Database still not ready after waiting, proceeding anyway")
+                LogUtils.e(TAG, "⚠️ Database still not ready after waiting, proceeding anyway")
             } else {
-                LogUtils.d(null, "DatabaseActor", "✅ Database ready, continuing")
+                LogUtils.d(null, TAG, "✅ Database ready, continuing")
             }
         }
     }
@@ -1371,12 +1409,16 @@ class DatabaseActor private constructor(context: Context) {
         onError: (String) -> Unit = {}
     ) {
         actorScope.launch {
-            try {
+            safeRunSuspend(TAG, appContext, onError = { e ->
+                withContext(Dispatchers.Main) {
+                    onError(e.message ?: "Unknown error")
+                }
+            }) {
                 if (!isReady) {
                     withContext(Dispatchers.Main) {
                         onError("Database not ready yet")
                     }
-                    return@launch
+                    return@safeRunSuspend
                 }
 
                 val normalizedNumber = PhoneUtils.normalizePhoneNumber(phoneNumber)
@@ -1386,7 +1428,7 @@ class DatabaseActor private constructor(context: Context) {
                     withContext(Dispatchers.Main) { onSuccess() }
                 } else if (!contactName.isNullOrBlank()) {
                     // 🔥 Try with contactName
-                    LogUtils.d(null, "DatabaseActor", "🔄 Deletion Try via contactName: $contactName")
+                    LogUtils.d(null, TAG, "🔄 Deletion Try via contactName: $contactName")
                     result = deleteChatConversationByContactName(contactName)
 
                     if (result) {
@@ -1401,34 +1443,7 @@ class DatabaseActor private constructor(context: Context) {
                         onError("Conversation not found")
                     }
                 }
-            } catch (e: Exception) {
-                LogUtils.e("DatabaseActor", "❌ Error deleting chat", e)
-                withContext(Dispatchers.Main) {
-                    onError(e.message ?: "Unknown error")
-                }
             }
-        }
-    }
-
-    // ==================== COMPANION (SINGLETON) ====================
-    companion object {
-        @Volatile
-        private var INSTANCE: DatabaseActor? = null
-
-        var onDatabaseTestFailed: ((String) -> Unit)? = null
-
-        fun getInstance(context: Context): DatabaseActor {
-            return INSTANCE ?: synchronized(this) {
-                INSTANCE ?: DatabaseActor(context.applicationContext).also {
-                    INSTANCE = it
-                    LogUtils.d(null,"DatabaseActor", "✅ Singleton created")
-                }
-            }
-        }
-
-        fun reset() {
-            INSTANCE = null
-            onDatabaseTestFailed = null
         }
     }
 
@@ -1442,7 +1457,7 @@ class DatabaseActor private constructor(context: Context) {
             if (!testPassed) {
                 val reason = "Database test failed at start"
                 onDatabaseTestFailed?.invoke(reason)
-                LogUtils.e("DatabaseActor", "💥💥💥 $reason - APP IN DANGER")
+                LogUtils.e(TAG, "💥💥💥 $reason - APP IN DANGER")
             } else {
                 // ========== SET READY FLAG ==========
                 isReady = true
@@ -1454,7 +1469,7 @@ class DatabaseActor private constructor(context: Context) {
                     readyListeners.clear()
                 }
 
-                LogUtils.d(null, "DatabaseActor", "🚦 Database READY - testDatabaseOperations completed")
+                LogUtils.d(null, TAG, "🚦 Database READY - testDatabaseOperations completed")
             }
         }
     }
@@ -1465,27 +1480,27 @@ class DatabaseActor private constructor(context: Context) {
     suspend fun resetUnreadCount(phoneNumber: String): Boolean {
         waitForInitialization()
         return withContext(Dispatchers.IO) {
-            try {
-                LogUtils.d(null, "DatabaseActor", "🔄 resetUnreadCount for: $phoneNumber")
+            safeRun(TAG, appContext, defaultValue = false) {
+                LogUtils.d(null, TAG, "🔄 resetUnreadCount for: $phoneNumber")
 
                 val normalizedNumber = PhoneUtils.normalizePhoneNumber(phoneNumber)
-                LogUtils.d(null, "DatabaseActor", "📱 Normalized number: $normalizedNumber")
+                LogUtils.d(null, TAG, "📱 Normalized number: $normalizedNumber")
 
                 val phoneHash = AppCryptoManager.encrypt64Key(normalizedNumber)
-                LogUtils.d(null, "DatabaseActor", "🔑 Generated phone hash: ${phoneHash.take(30)}...")
+                LogUtils.d(null, TAG, "🔑 Generated phone hash: ${phoneHash.take(30)}...")
 
                 // Use DAO to update
                 val dao = databaseManager.database.chatConversationDao()
 
                 // First try: per phone_hash
                 var rowsUpdated = dao.resetUnreadCountByHash(phoneHash)
-                LogUtils.d(null, "DatabaseActor", "📍 Update via phone_hash: $rowsUpdated righe")
+                LogUtils.d(null, TAG, "📍 Update via phone_hash: $rowsUpdated righe")
 
                 if (rowsUpdated == 0) {
                     // Fallback: try via encrypted phone_number
                     val encryptedPhone = AppCryptoManager.encrypt64Value(normalizedNumber)
                     rowsUpdated = dao.resetUnreadCountByPhone(encryptedPhone)
-                    LogUtils.d(null, "DatabaseActor", "📍 Update via phone_number: $rowsUpdated row(s)")
+                    LogUtils.d(null, TAG, "📍 Update via phone_number: $rowsUpdated row(s)")
 
                     if (rowsUpdated > 0) {
                         // when found via phone_number, update also phone_hash
@@ -1494,31 +1509,26 @@ class DatabaseActor private constructor(context: Context) {
                             if (it.phoneHash.isNullOrEmpty()) {
                                 it.phoneHash = phoneHash
                                 dao.update(it)
-                                LogUtils.d(null, "DatabaseActor", "✅ Phone_hash added")
+                                LogUtils.d(null, TAG, "✅ Phone_hash added")
                             }
                         }
                     }
                 }
 
                 if (rowsUpdated > 0) {
-                    LogUtils.d(null, "DatabaseActor", "✅ UnreadCount cleared for: $phoneNumber")
+                    LogUtils.d(null, TAG, "✅ UnreadCount cleared for: $phoneNumber")
                     true
                 } else {
-                    Log.w("DatabaseActor", "⚠️ No conversation found for: $phoneNumber")
+                    Log.w(TAG, "⚠️ No conversation found for: $phoneNumber")
                     false
                 }
-
-            } catch (e: Exception) {
-                LogUtils.e("DatabaseActor", "❌ Error resetUnreadCount", e)
-                false
             }
         }
     }
 
-
     private fun updateChatNameInternal(phoneNumber: String, newName: String): Boolean {
-        return try {
-            LogUtils.d(null, "DatabaseActor", "📝 Updating chat name for: $phoneNumber -> $newName")
+        return safeRun(TAG, appContext, defaultValue = false) {
+            LogUtils.d(null, TAG, "📝 Updating chat name for: $phoneNumber -> $newName")
 
             val normalizedNumber = PhoneUtils.normalizePhoneNumber(phoneNumber)
             val phoneHash = AppCryptoManager.encrypt64Key(normalizedNumber)
@@ -1539,53 +1549,46 @@ class DatabaseActor private constructor(context: Context) {
                 // Uupdate in database
                 dao.update(updatedEntity)
 
-                LogUtils.d(null, "DatabaseActor", "✅ Chat name updated for: $phoneNumber")
+                LogUtils.d(null, TAG, "✅ Chat name updated for: $phoneNumber")
                 true
             } else {
-                Log.w("DatabaseActor", "⚠️ Conversation not found for: $phoneNumber")
+                Log.w(TAG, "⚠️ Conversation not found for: $phoneNumber")
                 false
             }
-
-        } catch (e: Exception) {
-            LogUtils.e("DatabaseActor", "❌ Error updating chat name", e)
-            false
         }
     }
-
 
     /**
      * Find a message by metadata key-value pair
      */
     private suspend fun findMessageByMetadataInternal(metadataKey: String, metadataValue: String): ChatMessage? {
         return withContext(Dispatchers.IO) {
-            try {
-                LogUtils.d(appContext, "DatabaseActor", "🔍 Finding message by metadata: $metadataKey = $metadataValue")
+            safeRun(TAG, appContext, defaultValue = null) {
+                LogUtils.d(appContext, TAG, "🔍 Finding message by metadata: $metadataKey = $metadataValue")
 
                 // Get all messages with metadata (this is a simplification - in production you'd want a better query)
                 val allMessages = databaseManager.database.chatMessageDao().getAllMessagesWithMetadata()
 
                 for (entity in allMessages) {
-                    try {
+                    val result = safeRun(TAG, appContext, defaultValue = null) {
                         if (entity.metadataJson != null) {
                             val decryptedJson = AppCryptoManager.decrypt64Value(entity.metadataJson)
                             val metadata = gson.fromJson(decryptedJson, Map::class.java) as Map<String, String>
 
                             if (metadata[metadataKey] == metadataValue) {
-                                LogUtils.d(appContext, "DatabaseActor", "✅ Found message with metadata: ${entity.id}")
-                                return@withContext entity.toDomain(appContext)
+                                LogUtils.d(appContext, TAG, "✅ Found message with metadata: ${entity.id}")
+                                return@safeRun entity.toDomain(appContext)
                             }
                         }
-                    } catch (e: Exception) {
-                        // Skip this message if decryption fails
-                        LogUtils.e(appContext, "DatabaseActor", "❌ Error checking message metadata", e)
+                        null
+                    }
+
+                    if (result != null) {
+                        return@safeRun result
                     }
                 }
 
-                LogUtils.d(appContext, "DatabaseActor", "❌ No message found with metadata: $metadataKey = $metadataValue")
-                null
-
-            } catch (e: Exception) {
-                LogUtils.e(appContext, "DatabaseActor", "❌ Error finding message by metadata", e)
+                LogUtils.d(appContext, TAG, "❌ No message found with metadata: $metadataKey = $metadataValue")
                 null
             }
         }
@@ -1596,23 +1599,19 @@ class DatabaseActor private constructor(context: Context) {
      */
     private suspend fun markMessageAsReplacedInternal(messageId: Long): Boolean {
         return withContext(Dispatchers.IO) {
-            try {
-                LogUtils.d(appContext, "DatabaseActor", "🗑️ Marking message as replaced: $messageId")
+            safeRun(TAG, appContext, defaultValue = false) {
+                LogUtils.d(appContext, TAG, "🗑️ Marking message as replaced: $messageId")
 
                 val rowsUpdated = databaseManager.database.chatMessageDao()
                     .markAsReplaced(messageId)
 
                 if (rowsUpdated > 0) {
-                    LogUtils.d(appContext, "DatabaseActor", "✅ Message $messageId marked as replaced")
+                    LogUtils.d(appContext, TAG, "✅ Message $messageId marked as replaced")
                     true
                 } else {
-                    LogUtils.w(appContext, "DatabaseActor", "⚠️ Message $messageId not found for replacement")
+                    LogUtils.w(appContext, TAG, "⚠️ Message $messageId not found for replacement")
                     false
                 }
-
-            } catch (e: Exception) {
-                LogUtils.e(appContext, "DatabaseActor", "❌ Error marking message as replaced", e)
-                false
             }
         }
     }
@@ -1622,50 +1621,31 @@ class DatabaseActor private constructor(context: Context) {
      */
     private suspend fun getSystemMessagesByTypeInternal(conversationId: Long, metadataType: String): List<ChatMessage> {
         return withContext(Dispatchers.IO) {
-            try {
-                LogUtils.d(appContext, "DatabaseActor",
+            safeRun(TAG, appContext, defaultValue = emptyList()) {
+                LogUtils.d(appContext, TAG,
                     "🔍 Getting system messages of type '$metadataType' for conversation $conversationId")
 
                 val entities = databaseManager.database.chatMessageDao()
                     .getSystemMessagesByType(conversationId, metadataType)
 
                 val messages = entities.mapNotNull { entity ->
-                    try {
+                    safeRun(TAG, appContext, defaultValue = null) {
                         entity.toDomain(appContext)
-                    } catch (e: Exception) {
-                        null
                     }
                 }
 
-                LogUtils.d(appContext, "DatabaseActor", "✅ Found ${messages.size} system messages")
+                LogUtils.d(appContext, TAG, "✅ Found ${messages.size} system messages")
                 messages
-
-            } catch (e: Exception) {
-                LogUtils.e(appContext, "DatabaseActor", "❌ Error getting system messages", e)
-                emptyList()
             }
         }
     }
-
-
 
     // ==================== CLEANUP ====================
     fun cleanup() {
         actorScope.cancel("DatabaseActor cleanup")
         requestChannel.close()
         isRunning.set(false)
-        LogUtils.d(null,"DatabaseActor", "🧹 DatabaseActor cleanup completed")
-    }
-
-
-    fun addReadyListener(listener: () -> Unit) {
-        if (isReady) {
-            // If already ready, call immediately
-            listener()
-        } else {
-            // Otherwise add to queue
-            readyListeners.add(listener)
-        }
+        LogUtils.d(null, TAG, "🧹 DatabaseActor cleanup completed")
     }
 
 

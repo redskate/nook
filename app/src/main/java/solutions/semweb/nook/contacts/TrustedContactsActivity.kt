@@ -34,9 +34,17 @@ import solutions.semweb.nook.R
 import solutions.semweb.nook.SharedPreferencesManager
 import solutions.semweb.nook.TrustedContact
 import solutions.semweb.nook.data.database.DatabaseActor
+import solutions.semweb.nook.safeRun
+import solutions.semweb.nook.safeRunSuspend
 import java.util.Locale
 
 class TrustedContactsActivity : BaseActivity() {
+
+    companion object {
+        private const val PERMISSION_REQUEST_CONTACTS = 200
+        private const val PICK_CONTACT_REQUEST = 201
+        private const val TAG = "TrustedContactsActivity"
+    }
 
     private lateinit var prefs: SharedPreferencesManager
     private lateinit var contactsRecyclerView: RecyclerView
@@ -45,11 +53,6 @@ class TrustedContactsActivity : BaseActivity() {
     private lateinit var clearAllBtn: Button
     private lateinit var backButton: AppCompatImageView
     private lateinit var searchContactsButton: ImageView
-
-    companion object {
-        private const val PERMISSION_REQUEST_CONTACTS = 200
-        private const val PICK_CONTACT_REQUEST = 201
-    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -236,7 +239,14 @@ class TrustedContactsActivity : BaseActivity() {
                 .show()
         } else {
             lifecycleScope.launch {
-                try {
+                safeRunSuspend(
+                    tag = TAG,
+                    context = this@TrustedContactsActivity,
+                    onError = { e ->
+                        LogUtils.e(this@TrustedContactsActivity, "ADD_CONTACT",
+                            "❌ Error saving contact", e)
+                    }
+                ) {
                     // Save
                     withContext(Dispatchers.IO) {
                         DatabaseActor.getInstance(this@TrustedContactsActivity)
@@ -258,16 +268,10 @@ class TrustedContactsActivity : BaseActivity() {
                         MainActivity.showToast(getString(R.string.trusted_contact_added))
                         refreshTrustedContactsList()
                     }
-
-                } catch (e: Exception) {
-                    LogUtils.e(this@TrustedContactsActivity, "ADD_CONTACT",
-                        "❌ Error saving contact", e)
                 }
             }
         }
     }
-
-
 
     private fun debugContactFlow(contact: TrustedContact) {
         LogUtils.d(this, "CONTACT_FLOW", "=== CONTACT FLOW DEBUG ===")
@@ -280,21 +284,25 @@ class TrustedContactsActivity : BaseActivity() {
         LogUtils.d(this, "CONTACT_FLOW", "Phone has non-printable chars: $hasNonPrintable")
 
         // Check if it's valid UTF-8
-        try {
+        safeRun(tag = TAG, context = this) {
             val bytes = contact.phoneNumber.toByteArray(Charsets.UTF_8)
             val reconstructed = String(bytes, Charsets.UTF_8)
             LogUtils.d(this, "CONTACT_FLOW", "UTF-8 roundtrip: ${contact.phoneNumber == reconstructed}")
-        } catch (e: Exception) {
-            LogUtils.d(this, "CONTACT_FLOW", "UTF-8 test failed: ${e.message}")
         }
     }
-
 
     private fun refreshTrustedContactsList() {
         LogUtils.d(this, "TRUSTED_CONTACTS", "🔄 refreshTrustedContactsList() chiamato")
 
         lifecycleScope.launch {
-            try {
+            safeRunSuspend(
+                tag = TAG,
+                context = this@TrustedContactsActivity,
+                onError = { e ->
+                    LogUtils.e(this@TrustedContactsActivity, "TRUSTED_CONTACTS",
+                        "❌ Error refreshing contacts", e)
+                }
+            ) {
                 val refreshedContacts = withContext(Dispatchers.IO) {
                     DatabaseActor.getInstance(this@TrustedContactsActivity)
                         .getTrustedContacts()
@@ -310,20 +318,13 @@ class TrustedContactsActivity : BaseActivity() {
                     contactsRecyclerView.invalidate()
                     contactsRecyclerView.requestLayout()
                 }
-
-            } catch (e: Exception) {
-                LogUtils.e(this@TrustedContactsActivity, "TRUSTED_CONTACTS",
-                    "❌ Error refreshing contacts", e)
             }
         }
     }
 
-
     private fun removeContact(contactId: String) {
         prefs.removeTrustedContact(contactId)
-
         refreshTrustedContactsList()
-
         MainActivity.showToast(getString(R.string.contact_removed))
     }
 
@@ -333,10 +334,7 @@ class TrustedContactsActivity : BaseActivity() {
             .setMessage(getString(R.string.remove_contact_message))
             .setPositiveButton(getString(R.string.yes)) { _, _ ->
                 prefs.clearTrustedContacts()
-
-                // Usa refresh invece di updateContacts diretto
                 refreshTrustedContactsList()
-
                 MainActivity.showToast(getString(R.string.all_contacts_removed))
             }
             .setNegativeButton(getString(R.string.no), null)
@@ -370,7 +368,15 @@ class TrustedContactsActivity : BaseActivity() {
     private fun getAllContacts(): List<ContactInfo> {
         val contacts = mutableListOf<ContactInfo>()
 
-        try {
+        safeRun(
+            tag = TAG,
+            context = this,
+            onError = { e ->
+                LogUtils.e(this, "TrustedContactsActivity", "Error reading contacts", e)
+                val msg = getString(R.string.error_reading_contacts_with_message, e.message ?: "")
+                MainActivity.showToast(msg, isError = true)
+            }
+        ) {
             val uri = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
             val projection = arrayOf(
                 ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
@@ -401,10 +407,6 @@ class TrustedContactsActivity : BaseActivity() {
                     }
                 }
             }
-        } catch (e: Exception) {
-            LogUtils.e(this, "TrustedContactsActivity", "Error reading contacts", e)
-            val msg = getString(R.string.error_reading_contacts_with_message, e.message ?: "")
-            MainActivity.showToast(msg, isError = true)
         }
 
         return contacts.distinctBy {
@@ -462,8 +464,6 @@ class TrustedContactsActivity : BaseActivity() {
 
         refreshTrustedContactsList()
     }
-
-
 
     private fun formatPhoneNumber(number: String): String {
         return when {

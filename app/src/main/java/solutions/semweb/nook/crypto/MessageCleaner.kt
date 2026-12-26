@@ -1,12 +1,16 @@
 package solutions.semweb.nook.crypto
 
 import solutions.semweb.nook.LogUtils
+import solutions.semweb.nook.safeRun
 
 
 object MessageCleaner {
 
     fun cleanForDecoding(message: String): String {
-        return try {
+        return safeRun(tag = "MessageCleaner", defaultValue=message.trim() /*fallback*/, onError={ e ->
+            LogUtils.e(null, "MessageCleaner", "❌ Error during message cleaning", e)
+        })
+        {
             var cleaned = message.trim()
 
             LogUtils.d(null, "MessageCleaner", "🧹 Cleaning message...")
@@ -35,9 +39,6 @@ object MessageCleaner {
 
             cleaned
 
-        } catch (e: Exception) {
-            LogUtils.e(null, "MessageCleaner", "❌ Error during message cleaning", e)
-            message.trim() // Fallback: return original
         }
     }
 

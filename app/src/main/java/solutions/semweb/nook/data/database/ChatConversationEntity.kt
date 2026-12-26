@@ -11,7 +11,7 @@ import solutions.semweb.nook.LogUtils
 import solutions.semweb.nook.PhoneUtils
 import solutions.semweb.nook.crypto.AppCryptoManager
 import solutions.semweb.nook.crypto.EncryptionVerifier
-import java.nio.charset.StandardCharsets
+import solutions.semweb.nook.safeRun
 
 @Entity(
     tableName = "chat_conversations",
@@ -61,6 +61,8 @@ data class ChatConversationEntity(
     var updatedAt: Long = System.currentTimeMillis()
 ) {
     companion object {
+        private const val TAG = "ChatConversationEntity"
+
         // Write: Domain → Entity
         fun fromDomain(conversation: ChatConversation, context: Context): ChatConversationEntity {
             val normalizedPhone = PhoneUtils.normalizePhoneNumber(conversation.phoneNumber)
@@ -116,49 +118,29 @@ data class ChatConversationEntity(
 
         // Safe encryption with UTF-8 guarantee
         private fun encryptSafely(plainText: String, fieldName: String, context: Context, conversationId: Long? = null): String {
-            return try {
+            return safeRun(
+                tag = TAG,
+                context = context,
+                defaultValue = null,
+                onError = { e ->
+                    LogUtils.e("ENCRYPT_WATCH", "❌ Encryption failed for $fieldName", e)
+                    throw e
+                }
+            ) {
                 // Log what we're about to encrypt
                 LogUtils.d("ENCRYPT_WATCH", "🔐 About to encrypt $fieldName: '${plainText.take(50)}...'")
 
-                val result = EncryptionVerifier.encryptAndVerify(
+                EncryptionVerifier.encryptAndVerify(
                     plainText = plainText,
                     fieldName = fieldName,
                     entityType = "ChatConversation",
                     context = context,
                     conversationId = conversationId ?: 0L
                 )
-
-                result
-            } catch (e: Exception) {
-                LogUtils.e("ENCRYPT_WATCH", "❌ Encryption failed for $fieldName", e)
-                throw e
-            }
-        }
-
-        // Safe decryption with UTF-8 guarantee
-        private fun decryptSafely(encryptedText: String): String {
-            return try {
-                val decrypted = AppCryptoManager.decrypt64Value(encryptedText)
-
-                // Verify it's valid UTF-8 by round-tripping
-                val utf8Bytes = decrypted.toByteArray(StandardCharsets.UTF_8)
-                val roundTripped = String(utf8Bytes, StandardCharsets.UTF_8)
-
-                if (roundTripped != decrypted) {
-                    LogUtils.d( null, "DB_DECRYPT", "⚠️ Decrypted string is not valid UTF-8, attempting repair")
-                    // Repair by forcing UTF-8 interpretation
-                    String(decrypted.toByteArray(Charsets.ISO_8859_1), StandardCharsets.UTF_8)
-                } else {
-                    decrypted
-                }
-            } catch (e: Exception) {
-                LogUtils.e("DB_DECRYPT", "❌ Decryption failed", e)
-                throw e
-            }
+            }!!
         }
     }
 
-    // READ: Entity → Domain
     // READ: Entity → Domain
     fun toDomain(context: Context): ChatConversation {
         LogUtils.d(context, "DB_DECRYPT", "🔓 Decrypting conversation ID: $id")
@@ -207,24 +189,6 @@ data class ChatConversationEntity(
             encodingPassword = decryptedEncodingPassword,
             createdAt = createdAt
         )
-    }
-
-    private fun encryptSafely(plainText: String, fieldName: String, context: Context, conversationId: Long? = null): String {
-        return try {
-            // Force UTF-8 encoding before encryption
-            val utf8Bytes = plainText.toByteArray(StandardCharsets.UTF_8)
-            // Use the new encryptAndVerify method
-            EncryptionVerifier.encryptAndVerify(
-                plainText = plainText,
-                fieldName = fieldName,
-                entityType = "ChatConversation",
-                context = context,
-                conversationId = conversationId ?: 0L
-            )
-        } catch (e: Exception) {
-            LogUtils.e("CHAT_ENCRYPT", "❌ Encryption failed for $fieldName", e)
-            throw e
-        }
     }
 
 

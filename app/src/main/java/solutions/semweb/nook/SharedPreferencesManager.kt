@@ -14,7 +14,6 @@ import solutions.semweb.nook.crypto.AppCryptoManager
 import solutions.semweb.nook.crypto.EncryptionMapper
 import solutions.semweb.nook.data.database.DatabaseActor
 import java.util.concurrent.atomic.AtomicBoolean
-import kotlin.math.abs
 
 class SharedPreferencesManager private constructor(private var context: Context) {
     private val appContext: Context = context.applicationContext
@@ -119,10 +118,17 @@ class SharedPreferencesManager private constructor(private var context: Context)
     // 1. TRUSTED CONTACTS
     // =============================================
 
+    private var _trustedContacts: List<TrustedContact>? = null
     var trustedContacts: List<TrustedContact>
         get() {
-            return try {
-                // Versione sincrona
+            return _trustedContacts ?: safeRun(
+                tag = "SharedPreferencesManager",
+                context = context,
+                defaultValue = emptyList(),
+                onError = { e ->
+                    LogUtils.e(context, "SharedPreferencesManager", "❌ Error reading trusted contacts", e)
+                }
+            ) {
                 runBlocking {
                     databaseActor.getTrustedContacts().map { contact ->
                         TrustedContact(
@@ -133,13 +139,10 @@ class SharedPreferencesManager private constructor(private var context: Context)
                         )
                     }
                 }
-            } catch (e: Exception) {
-                LogUtils.e(context, "SharedPreferencesManager", "❌ Error reading trusted contacts", e)
-                emptyList()
-            }
+            }.also { _trustedContacts = it }
         }
         set(value) {
-            // Saves asynchronously without blocking
+            _trustedContacts = value
             ioScope.launch {
                 value.forEach { contact ->
                     databaseActor.saveTrustedContact(contact)
@@ -147,6 +150,7 @@ class SharedPreferencesManager private constructor(private var context: Context)
             }
             LogUtils.w(context, "SharedPreferencesManager", "⚠️ trustedContacts SET in background")
         }
+
 
     fun getActiveTrustedContacts() = trustedContacts.filter { it.isActive }
 
@@ -186,15 +190,20 @@ class SharedPreferencesManager private constructor(private var context: Context)
 
     var appOwnerName: String
         get() {
-            // first try reading SharedPreferences
             val prefsName = prefs.getString(Constants.KEY_APP_OWNER_NAME, "")
             if (!prefsName.isNullOrEmpty()) {
                 LogUtils.d(null, "SharedPreferencesManager", "📱 GET appOwnerName from prefs: $prefsName")
                 return prefsName
             }
 
-            // if not found, try in database
-            return try {
+            return safeRun(
+                tag = "SharedPreferencesManager",
+                context = context,
+                defaultValue = context.getString(R.string.appowner),
+                onError = { e ->
+                    LogUtils.e(context, "SharedPreferencesManager", "❌ Error reading appOwnerName", e)
+                }
+            ) {
                 runBlocking {
                     val dbName = databaseActor.getSetting(Constants.KEY_APP_OWNER_NAME)
                     if (dbName.isNullOrEmpty()) {
@@ -203,22 +212,17 @@ class SharedPreferencesManager private constructor(private var context: Context)
                         dbName
                     }
                 }
-            } catch (e: Exception) {
-                LogUtils.e(context, "SharedPreferencesManager", "❌ Error reading appOwnerName", e)
-                context.getString(R.string.appowner)
             }
         }
         set(value) {
             LogUtils.d(null, "SharedPreferencesManager", "📱 SET appOwnerName: $value")
 
-            // Salva sia nelle SharedPreferences che nel database
             prefs.edit().putString(Constants.KEY_APP_OWNER_NAME, value).apply()
 
             ioScope.launch {
                 databaseActor.saveSetting(Constants.KEY_APP_OWNER_NAME, value)
             }
         }
-
     var decodingScheme: String
         get() {
             val scheme = prefs.getString(Constants.KEY_DECODING_SCHEME, EncryptionMapper.DEFAULT_ENCODING)
@@ -273,6 +277,42 @@ class SharedPreferencesManager private constructor(private var context: Context)
         get() = prefs.getBoolean(Constants.KEY_ALLOW_SCREENSHOTS, false)
         set(value) = prefs.edit().putBoolean(Constants.KEY_ALLOW_SCREENSHOTS, value).apply()
 
+    var myPhoneNumber: String
+        get() {
+            val prefsNumber = prefs.getString(Constants.KEY_MY_PHONE_NUMBER, "")
+            if (!prefsNumber.isNullOrEmpty()) {
+                LogUtils.d(null, "SharedPreferencesManager", "📱 GET myPhoneNumber from prefs: $prefsNumber")
+                return prefsNumber
+            }
+
+            // Try to get from database
+            return safeRun(
+                tag = "SharedPreferencesManager",
+                context = context,
+                defaultValue = "",
+                onError = { e ->
+                    LogUtils.e(context, "SharedPreferencesManager", "❌ Error reading myPhoneNumber", e)
+                }
+            ) {
+                runBlocking {
+                    val dbNumber = databaseActor.getSetting(Constants.KEY_MY_PHONE_NUMBER)
+                    dbNumber ?: ""
+                }
+            }
+        }
+        set(value) {
+            LogUtils.d(null, "SharedPreferencesManager", "📱 SET myPhoneNumber: $value")
+
+            // Save to SharedPreferences
+            prefs.edit().putString(Constants.KEY_MY_PHONE_NUMBER, value).apply()
+
+            // Save to database as well
+            ioScope.launch {
+                databaseActor.saveSetting(Constants.KEY_MY_PHONE_NUMBER, value)
+            }
+        }
+
+
     // =============================================
     // 13.Management Message order (MSG_SEQ)
     // =============================================
@@ -326,14 +366,19 @@ class SharedPreferencesManager private constructor(private var context: Context)
     // =============================================
 
     fun getChatConversations(): String {
-        return try {
+        return safeRun(
+            tag = "SharedPreferencesManager",
+            context = context,
+            defaultValue = "[]",
+            onError = { e ->
+                LogUtils.e(context, "SharedPreferencesManager", "❌ Error reading chat", e)
+
+            }
+        ) {
             runBlocking {
                 val conversations = databaseActor.getChatConversations()
                 gson.toJson(conversations)
             }
-        } catch (e: Exception) {
-            LogUtils.e(context, "SharedPreferencesManager", "❌ Error reading chat", e)
-            "[]"
         }
     }
 
@@ -342,7 +387,14 @@ class SharedPreferencesManager private constructor(private var context: Context)
     }
 
     fun updateChatName(phoneNumber: String, newName: String?) {
-        try {
+        safeRun(
+            tag = "SharedPreferencesManager",
+            context = context,
+            defaultValue = null,
+            onError = { e ->
+                LogUtils.e(null, "SharedPreferencesManager", "❌ Error updating chat name", e)
+            }
+        ) {
             val conversations = gson.fromJson<List<ChatConversation>>(
                 getChatConversations(),
                 chatConversationsType
@@ -356,33 +408,9 @@ class SharedPreferencesManager private constructor(private var context: Context)
             saveChatConversations(json)
 
             LogUtils.d(null, "SharedPreferencesManager", "✅ Chat name updated: $phoneNumber -> $newName")
-        } catch (e: Exception) {
-            LogUtils.e(null, "SharedPreferencesManager", "❌ Error updating chat name", e)
         }
     }
 
-
-    fun saveDecodedMessageToHistory(
-        originalMessage: String,
-        decodedMessage: String,
-        sender: String,
-        senderName: String? = null,
-        timestamp: Long = System.currentTimeMillis(),
-        success: Boolean,
-        decodingScheme: String
-    ) {
-        ioScope.launch {
-            databaseActor.saveDecodedMessage(
-                originalMessage = originalMessage,
-                decodedMessage = decodedMessage,
-                sender = sender,
-                senderName = senderName,
-                timestamp = timestamp,
-                success = success,
-                decodingScheme = decodingScheme
-            )
-        }
-    }
 
     // =============================================
     // 7. SAFE COPY
@@ -446,6 +474,11 @@ class SharedPreferencesManager private constructor(private var context: Context)
     var notificationSoundUri: String
         get() = getString("notification_sound_uri", "") // Default: None - no sound
         set(value) = putString("notification_sound_uri", value)
+
+    /** Empty: no sound when a decryption receipt arrives */
+    var receiptSoundUri: String
+        get() = getString("receipt_sound_uri", "")
+        set(value) = putString("receipt_sound_uri", value)
 
     var vibrationEnabled: Boolean
         get() = prefs.getBoolean(Constants.KEY_VIBRATION_ENABLED, true)
@@ -524,69 +557,15 @@ class SharedPreferencesManager private constructor(private var context: Context)
         LogUtils.d(null, "SharedPreferencesManager", "🗑️ Tutte le preferenze cancellate")
     }
 
-    fun runCompleteTest(): Boolean {
-        return try {
-            LogUtils.d(null, "SharedPreferencesManager", "🧪 Inizio test completo...")
-
-            // Test 1: simple write
-            val testKey = "test_key_${System.currentTimeMillis()}"
-            val testValue = "test_value_${System.currentTimeMillis()}"
-
-            prefs.edit().putString(testKey, testValue).apply()
-            LogUtils.d(null, "SharedPreferencesManager", "✅ Test 1: Scrittura completata")
-
-            // Test 2: Reading
-            val readValue = prefs.getString(testKey, null)
-            val test1Passed = readValue == testValue
-            LogUtils.d(null, "SharedPreferencesManager",
-                "✅ Test 2: Lettura ${if (test1Passed) "PASSATO" else "FALLITO"} ($readValue)")
-
-            // Cleanup
-            prefs.edit().remove(testKey).apply()
-
-            test1Passed
-        } catch (e: Exception) {
-            LogUtils.e(null, "SharedPreferencesManager", "❌ Test completo fallito", e)
-            false
-        }
-    }
-
-
-    // SMS scan MultiPartInfo section
-
-    fun saveMultipartInfo(sender: String, dummyId: String, partCount: Int, firstTimestamp: Long) {
-        try {
-            val info = MultipartInfo(sender, dummyId, partCount, firstTimestamp)
-            val currentList = getAllMultipartInfo().toMutableList()
-
-            // Remove any old info for this sender with close timestamp
-            currentList.removeAll {
-                it.sender == sender &&
-                        abs(it.firstTimestamp - firstTimestamp) < 60000
-            }
-
-            currentList.add(info)
-
-            // Keep only last 50 multipart infos
-            if (currentList.size > 50) {
-                currentList.sortByDescending { it.timestamp }
-                while (currentList.size > 50) {
-                    currentList.removeAt(currentList.size - 1)
-                }
-            }
-
-            val json = gson.toJson(currentList)
-            prefs.edit().putString(Constants.KEY_MULTIPART_INFO, json).apply()
-
-            LogUtils.d(context, "SharedPreferencesManager",
-                "💾 Saved multipart info: $sender, $partCount parts, dummyId=$dummyId")
-        } catch (e: Exception) {
-            LogUtils.e(context, "SharedPreferencesManager", "❌ Error saving multipart info", e)
-        }
-    }
-
     fun getAllMultipartInfo(): List<MultipartInfo> {
-        return try {
+        return safeRun(
+            tag = "SharedPreferencesManager",
+            context = context,
+            defaultValue = emptyList(),
+            onError = { e ->
+                LogUtils.e(context, "SharedPreferencesManager", "❌ Error reading multipart info", e)
+            }
+        ) {
             val json = prefs.getString(Constants.KEY_MULTIPART_INFO, null)
             if (json.isNullOrEmpty()) {
                 emptyList()
@@ -594,9 +573,6 @@ class SharedPreferencesManager private constructor(private var context: Context)
                 val type = object : TypeToken<List<MultipartInfo>>() {}.type
                 gson.fromJson(json, type) ?: emptyList()
             }
-        } catch (e: Exception) {
-            LogUtils.e(context, "SharedPreferencesManager", "❌ Error reading multipart info", e)
-            emptyList()
         }
     }
 
@@ -608,6 +584,26 @@ class SharedPreferencesManager private constructor(private var context: Context)
     fun getRequestReceipts(): Boolean {
         return getBoolean(Constants.KEY_REQUEST_RECEIPTS, true)
     }
+
+    /** Tells the partner which messages have been seen. Mutual: see SeenReceipts. */
+    var tellSeen: Boolean
+        get() = getBoolean("tell_seen", false)
+        set(value) = putBoolean("tell_seen", value)
+
+    /** A partner may wake NooK with an SMS to deliver a file, see ComingFiles */
+    var receiveOutsideChat: Boolean
+        get() = getBoolean("receive_outside_chat", true)
+        set(value) = putBoolean("receive_outside_chat", value)
+
+    /** While a file arrives: true = message with bar, amount and speed; false = nothing until it is complete */
+    var showFileReception: Boolean
+        get() = getBoolean("show_file_reception", false)
+        set(value) = putBoolean("show_file_reception", value)
+
+    /** "Not now" to the question about the files in the public folder: when it may be asked again */
+    var askAboutPublicFolderAfter: Long
+        get() = prefs.getLong("ask_public_folder_after", 0L)
+        set(value) = prefs.edit().putLong("ask_public_folder_after", value).apply()
 
     fun setAllowSendingReceipts(enabled: Boolean) {
         putBoolean(Constants.KEY_ALLOW_SENDING_RECEIPTS, enabled)
@@ -633,4 +629,55 @@ class SharedPreferencesManager private constructor(private var context: Context)
     fun shouldPlayDecodedSound(): Boolean {
         return notificationSoundUri.isNotEmpty()
     }
+
+    // Add to SharedPreferencesManager.kt
+
+    // File Transfer Settings
+    fun isFileTransferEnabled(): Boolean {
+        return getBoolean("file_transfer_enabled", true)
+    }
+
+    fun setFileTransferEnabled(enabled: Boolean) {
+        putBoolean("file_transfer_enabled", enabled)
+    }
+
+    fun getMaxFileSizeMB(): Int {
+        return getInt("max_file_size_mb", 10)
+    }
+
+    fun setMaxFileSizeMB(mb: Int) {
+        putInt("max_file_size_mb", mb)
+    }
+
+    fun getNostrPublicKey(): String? {
+        return getString("nostr_public_key", "")
+    }
+
+    fun setNostrPublicKey(key: String) {
+        putString("nostr_public_key", key)
+    }
+
+    fun getNostrPrivateKey(): String? {
+        return getString("nostr_private_key", "")
+    }
+
+    fun setNostrPrivateKey(key: String) {
+        putString("nostr_private_key", key)
+    }
+
+    fun getRecipientNostrKey(phoneNumber: String): String? {
+        val normalized = PhoneUtils.normalizePhoneNumber(phoneNumber)
+        return getString("nostr_key_$normalized", "")
+    }
+
+    fun setRecipientNostrKey(phoneNumber: String, nostrKey: String) {
+        val normalized = PhoneUtils.normalizePhoneNumber(phoneNumber)
+        putString("nostr_key_$normalized", nostrKey)
+    }
+
+    fun removeRecipientNostrKey(phoneNumber: String) {
+        val normalized = PhoneUtils.normalizePhoneNumber(phoneNumber)
+        remove("nostr_key_$normalized")
+    }
+
 }

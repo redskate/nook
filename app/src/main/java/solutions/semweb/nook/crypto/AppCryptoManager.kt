@@ -2,20 +2,14 @@ package solutions.semweb.nook.crypto
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.os.Build
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
 import android.util.Base64
-import androidx.annotation.RequiresApi
 import com.google.gson.Gson
 import com.google.gson.reflect.TypeToken
-import solutions.semweb.nook.BuildConfig
 import solutions.semweb.nook.LogUtils
-import java.security.KeyStore
+import solutions.semweb.nook.safeRun
 import java.security.MessageDigest
-import java.security.SecureRandom
+import javax.crypto.AEADBadTagException
 import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
 import javax.crypto.Mac
 import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
@@ -24,15 +18,15 @@ import javax.crypto.spec.SecretKeySpec
 object AppCryptoManager {
     private const val TAG = "AppCryptoManager"
     private const val KEY_ALIAS = "nook_app_master_key"
-    private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
     private const val SHARED_PREFS_NAME = "nook_secure_prefs_final"
 
     // Keys
     private var masterKey: SecretKey? = null
     private var hmacKey: SecretKeySpec? = null
-    private var keyStore: KeyStore? = null
-    private const val KEY_VERSION_PREF = "crypto_key_version"
-    private const val KEY_DATA_PREF = "crypto_key_data"
+
+    /** Why the master key is not available; empty if everything is fine */
+    var keyProblem = ""
+        private set
 
     // Mapping cache
     private val keyCache = mutableMapOf<String, String>()      // plain → encrypted
@@ -41,6 +35,9 @@ object AppCryptoManager {
 
     // Synchronization lock
     private val cryptoLock = Any()
+
+    // Context for safeRun
+    private var appContext: Context? = null
 
     fun initializeSync(context: Context): Boolean {
         synchronized(cryptoLock) {
@@ -51,12 +48,17 @@ object AppCryptoManager {
 
             LogUtils.d(TAG, "🔐 SYNCHRONOUS INIT STARTING")
 
-            return try {
-                masterKey = getOrCreateMasterKey(context)
+            appContext = context.applicationContext
+
+            return safeRun(TAG, appContext, defaultValue = false) {
+                // Never a new key if there are already data: see MasterKey
+                val loader = MasterKey.of(context, KEY_ALIAS, SHARED_PREFS_NAME)
+                masterKey = loader.load()
+                keyProblem = if (masterKey == null) loader.problem else ""
 
                 if (masterKey == null) {
-                    LogUtils.e(TAG, "❌ No master key found")
-                    return false
+                    LogUtils.e(TAG, "❌ Master key not available: $keyProblem")
+                    return@safeRun false
                 }
 
                 createHmacKeyFromMaster()
@@ -67,22 +69,19 @@ object AppCryptoManager {
 
                 if (!testPassed) {
                     LogUtils.e(TAG, "❌ Encryption test failed")
-                    return false
+                    return@safeRun false
                 }
 
                 initialized = true
                 LogUtils.d(TAG, "✅✅✅ SYNCHRONOUS INIT COMPLETE!")
                 true
-            } catch (e: Exception) {
-                LogUtils.e(TAG, "❌❌❌ ERROR INITIALIZING SYNCHRONOUS ENCRYPTION", e)
-                false
-            }
+            } ?: false
         }
     }
 
     private fun testQuickEncryption(): Boolean {
         synchronized(cryptoLock) {
-            return try {
+            return safeRun(TAG, appContext, defaultValue = false) {
                 val testText = "test_quick_${System.currentTimeMillis()}"
                 val encrypted = encrypt64Value(testText)
                 val decrypted = decrypt64Value(encrypted)
@@ -90,10 +89,7 @@ object AppCryptoManager {
                 val success = decrypted == testText
                 LogUtils.d(TAG, "🧪 Rapid test: ${if (success) "✅ OK" else "❌ FAILED"}")
                 success
-            } catch (e: Exception) {
-                LogUtils.e(TAG, "❌ Rapid test failed", e)
-                false
-            }
+            } ?: false
         }
     }
 
@@ -101,35 +97,29 @@ object AppCryptoManager {
     // BASE64 DETECTION UTILITIES
     // =============================================
 
+    // Smallest possible output of encrypt64Value: 12 (IV) + 1 (data) + 16 (tag) bytes = 40 Base64 chars
+    private const val MIN_CIPHERTEXT_LENGTH = 40
+
     /**
-     * Detects if a string is valid Base64 by attempting to decode it
-     * This is the most reliable method - if it decodes without exception, it's Base64
+     * Checks if a string is well-formed Base64 (alphabet, length, padding).
+     * Pure check: it never decodes, so it never throws.
      */
     fun isValidBase64(str: String): Boolean {
-        if (str.isEmpty() || str.length < 16) return false
+        if (str.length < 16 || str.length % 4 != 0) return false
 
-        // Quick pre-check for Base64 character set (optimization)
-        val hasOnlyBase64Chars = str.all { c ->
-            c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' || c == '+' || c == '/' || c == '='
-        }
-        if (!hasOnlyBase64Chars) return false
+        val body = str.trimEnd('=')
+        if (str.length - body.length > 2) return false
 
-        // Length should be at least 4
-        if (str.length < 4) return false
-
-        return try {
-            // Attempt to decode with DEFAULT flags (accepts any valid Base64)
-            Base64.decode(str, Base64.DEFAULT)
-            true
-        } catch (e: IllegalArgumentException) {
-            // Not valid Base64
-            false
-        } catch (e: Exception) {
-            // Some other error
-            LogUtils.d(TAG, "Unexpected error checking Base64: ${e.message}")
-            false
+        return body.all { c ->
+            c in 'A'..'Z' || c in 'a'..'z' || c in '0'..'9' || c == '+' || c == '/'
         }
     }
+
+    /**
+     * True only if the string can be an output of encrypt64Value
+     */
+    fun isCiphertext(str: String): Boolean =
+        str.length >= MIN_CIPHERTEXT_LENGTH && isValidBase64(str)
 
     /**
      * Checks if a string looks like it's already encrypted/encoded
@@ -145,15 +135,13 @@ object AppCryptoManager {
             score += 5
 
             // If it's valid Base64, also check if it decodes to something that looks like encrypted data
-            try {
+            safeRun(TAG, appContext) {
                 val decodedBytes = Base64.decode(str, Base64.DEFAULT)
                 // Encrypted data is typically binary with high entropy
                 if (decodedBytes.size > 16) {
                     val entropy = calculateEntropy(decodedBytes)
                     if (entropy > 7.0) score += 2 // High entropy suggests encrypted data
                 }
-            } catch (e: Exception) {
-                // Ignore
             }
         }
 
@@ -204,34 +192,6 @@ object AppCryptoManager {
     }
 
     /**
-     * Safe encrypt that prevents double encryption
-     * Uses actual Base64 detection to avoid encrypting already encoded data
-     */
-    fun safeEncrypt64Value(data: String, fieldName: String = "unknown"): String {
-        synchronized(cryptoLock) {
-            if (data.isEmpty()) return data
-
-            // CRITICAL: Check if we're trying to encrypt already encrypted data
-            if (looksLikeEncoded(data)) {
-                LogUtils.d(TAG, "⚠️ Attempting to encrypt data that looks already encoded for field: $fieldName")
-                LogUtils.d(TAG, "  Data: ${data.take(100)}")
-                LogUtils.d(TAG, "  Data length: ${data.length}")
-                LogUtils.d(TAG, "  Is valid Base64: ${isValidBase64(data)}")
-
-                // Log stack trace to see who's calling this
-                LogUtils.d(TAG, "  Stack trace: "+ Throwable())
-
-                // In DEBUG, throw to catch the issue early
-                if (BuildConfig.DEBUG) {
-                    throw IllegalStateException("Attempting to double-encrypt data for $fieldName. Data starts with: ${data.take(50)}")
-                }
-            }
-
-            return encrypt64Value(data)
-        }
-    }
-
-    /**
      * Quick test to verify if a string is plain text
      */
     fun isLikelyPlainText(str: String): Boolean {
@@ -253,134 +213,12 @@ object AppCryptoManager {
     }
 
     // =============================================
-    // 1. MASTER KEY MANAGEMENT
-    // =============================================
-
-    private fun getOrCreateMasterKey(context: Context): SecretKey? {
-        synchronized(cryptoLock) {
-            return try {
-                // First try with KeyStore
-                keyStore = KeyStore.getInstance(KEYSTORE_PROVIDER)
-                keyStore?.load(null)
-
-                if (keyStore?.containsAlias(KEY_ALIAS) == true) {
-                    val entry = keyStore?.getEntry(KEY_ALIAS, null) as? KeyStore.SecretKeyEntry
-                    entry?.secretKey?.also {
-                        LogUtils.d(TAG, "📂 KeyStore Key loaded")
-                        return it
-                    }
-                }
-
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    createKeyStoreKey() ?: createMemoryKey(context)
-                } else {
-                    createMemoryKey(context)
-                }
-            } catch (e: Exception) {
-                LogUtils.d(TAG, "⚠️ Error accessing KeyStore, key potentially invalidated: "+ e)
-
-                try {
-                    keyStore?.deleteEntry(KEY_ALIAS)
-                    LogUtils.d(TAG, "🗑️ Invalidated key removed from KeyStore")
-                } catch (deleteEx: Exception) {
-                    LogUtils.d(TAG, "⚠️ Error removing Invalidated key from KeyStore: "+deleteEx)
-                }
-
-                createMemoryKey(context)
-            }
-        }
-    }
-
-    @RequiresApi(Build.VERSION_CODES.M)
-    private fun createKeyStoreKey(): SecretKey? {
-        return try {
-            val keyGenerator = KeyGenerator.getInstance(
-                KeyProperties.KEY_ALGORITHM_AES,
-                KEYSTORE_PROVIDER
-            )
-
-            val spec = KeyGenParameterSpec.Builder(
-                KEY_ALIAS,
-                KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT
-            )
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setKeySize(256)
-                .setUserAuthenticationRequired(false)
-                .setRandomizedEncryptionRequired(true)
-                .build()
-
-            keyGenerator.init(spec)
-            keyGenerator.generateKey()
-        } catch (e: Exception) {
-            LogUtils.e(TAG, "❌ Error creating KeyStore key", e)
-            null
-        }
-    }
-
-    private fun createMemoryKey(context: Context): SecretKey {
-        synchronized(cryptoLock) {
-            val prefs = context.getSharedPreferences("nook_key_store", Context.MODE_PRIVATE)
-
-            // Check, whether there is an existing key
-            val keyVersion = prefs.getInt(KEY_VERSION_PREF, 1)
-            val keyString = prefs.getString(KEY_DATA_PREF, null)
-
-            return if (keyString != null) {
-                // Load existing key
-                val keyBytes = Base64.decode(keyString, Base64.DEFAULT)
-                LogUtils.d(TAG, "📂 Memory key version $keyVersion loaded")
-                SecretKeySpec(keyBytes, "AES")
-            } else {
-                // Create new DETERMINISTIC key (based on device data)
-                val keyBytes = generateDeterministicKey(context)
-
-                // Save as new version
-                prefs.edit()
-                    .putInt(KEY_VERSION_PREF, 2)  // Increment version
-                    .putString(KEY_DATA_PREF, Base64.encodeToString(keyBytes, Base64.NO_WRAP))
-                    .apply()
-
-                LogUtils.d(TAG, "🔑 New deterministic memory key created (v2)")
-                SecretKeySpec(keyBytes, "AES")
-            }
-        }
-    }
-
-    private fun generateDeterministicKey(context: Context): ByteArray {
-        try {
-            // Combine semi-stable identifiers
-            val deviceId = Build.SERIAL ?: "unknown"
-            val androidId = android.provider.Settings.Secure.getString(
-                context.contentResolver,
-                android.provider.Settings.Secure.ANDROID_ID
-            ) ?: "unknown"
-
-            val packageName = context.packageName
-            val combined = "$deviceId|$androidId|$packageName|NOOK_CRYPTO_V2"
-
-            // Derive key with KDF
-            val digest = MessageDigest.getInstance("SHA-256")
-            return digest.digest(combined.toByteArray())
-        } catch (e: Exception) {
-            // Fallback a pseudo-random but with deterministic seed
-            val seed = (context.packageName + Build.SERIAL).hashCode().toLong()
-            val secureRandom = SecureRandom()
-            secureRandom.setSeed(seed)
-
-            val keyBytes = ByteArray(32)
-            secureRandom.nextBytes(keyBytes)
-            return keyBytes
-        }
-    }
-
-    // =============================================
     // 2. HMAC MANAGEMENT FOR KEY NAMES
     // =============================================
 
     private fun createHmacKeyFromMaster() {
         synchronized(cryptoLock) {
-            try {
+            safeRun(TAG, appContext) {
                 val masterKeyBytes = when (val key = masterKey) {
                     is SecretKeySpec -> key.encoded
                     else -> {
@@ -396,9 +234,10 @@ object AppCryptoManager {
                 hmacKey = SecretKeySpec(hmacKeyBytes, "HmacSHA256")
 
                 LogUtils.d(TAG, "✅ HMAC key derived")
-            } catch (e: Exception) {
-                LogUtils.e(TAG, "❌ Error creating HMAC key", e)
-                // Deterministic fallback
+            }
+
+            // Deterministic fallback
+            if (hmacKey == null) {
                 val fallbackKey = "FALLBACK_HMAC_KEY_${KEY_ALIAS.hashCode()}".toByteArray()
                 hmacKey = SecretKeySpec(fallbackKey, "HmacSHA256")
             }
@@ -411,8 +250,8 @@ object AppCryptoManager {
             keyCache[plainKey]?.let { return it }
 
             // or encrypt
-            val encrypted = if (hmacKey != null) {
-                try {
+            val encrypted: String = if (hmacKey != null) {
+                safeRun(TAG, appContext, defaultValue = fallbackHash(plainKey)) {
                     val mac = Mac.getInstance("HmacSHA256")
                     mac.init(hmacKey)
                     val hashBytes = mac.doFinal(plainKey.toByteArray(Charsets.UTF_8))
@@ -423,9 +262,7 @@ object AppCryptoManager {
                         .replace("+", "-")
                         .replace("=", "")
                         .take(32)
-                } catch (e: Exception) {
-                    fallbackHash(plainKey)
-                }
+                } ?: fallbackHash(plainKey)
             } else {
                 fallbackHash(plainKey)
             }
@@ -440,7 +277,7 @@ object AppCryptoManager {
     }
 
     private fun fallbackHash(keyName: String): String {
-        return try {
+        return safeRun(TAG, appContext, defaultValue = "f_" + keyName.hashCode().toString(16).padStart(8, '0')) {
             val digest = MessageDigest.getInstance("SHA-256")
             val hashBytes = digest.digest(keyName.toByteArray(Charsets.UTF_8))
             Base64.encodeToString(hashBytes, Base64.NO_WRAP)
@@ -448,9 +285,7 @@ object AppCryptoManager {
                 .replace("+", "-")
                 .replace("=", "")
                 .take(32)
-        } catch (e: Exception) {
-            "f_" + keyName.hashCode().toString(16).padStart(8, '0')
-        }
+        } ?: "f_" + keyName.hashCode().toString(16).padStart(8, '0')
     }
 
     // =============================================
@@ -458,54 +293,60 @@ object AppCryptoManager {
     // using standard Base64 and cipher
     // =============================================
 
+    /**
+     * Never gives back the clear text: it would be saved without protection.
+     * @throws IllegalStateException if it is not possible to encrypt
+     */
     fun encrypt64Value(data: String): String {
         synchronized(cryptoLock) {
-            if (data.isEmpty() || masterKey == null) return data
+            if (data.isEmpty()) return data
+            val key = masterKey ?: throw IllegalStateException("Master key not available")
 
-            // Log warning if we're encrypting something that looks already encoded
-            if (looksLikeEncoded(data)) {
-                LogUtils.d(TAG, "⚠️ encrypt64Value called with data that looks encoded")
-                LogUtils.d(TAG, "  Data: ${data.take(100)}")
-            }
-
-            return try {
+            val encrypted = withRetries {
                 val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                cipher.init(Cipher.ENCRYPT_MODE, masterKey)
+                cipher.init(Cipher.ENCRYPT_MODE, key)
+                cipher.iv + cipher.doFinal(data.toByteArray(Charsets.UTF_8))
+            }
+            return Base64.encodeToString(encrypted, Base64.NO_WRAP)
+        }
+    }
 
-                val iv = cipher.iv
-                val encryptedBytes = cipher.doFinal(data.toByteArray(Charsets.UTF_8))
-                val combined = iv + encryptedBytes
-
-                Base64.encodeToString(combined, Base64.NO_WRAP)
+    /** The Keystore is another process, and may fail for a moment */
+    private fun <T> withRetries(action: () -> T): T {
+        var last: Exception? = null
+        for (attempt in 1..3) {
+            try {
+                return action()
+            } catch (e: AEADBadTagException) {
+                throw e         // wrong data: another attempt is of no use
             } catch (e: Exception) {
-                LogUtils.e(TAG, "❌ Error encrypting value", e)
-                data
+                last = e
+                if (attempt < 3) Thread.sleep(50L * attempt)
             }
         }
+        throw IllegalStateException("Encryption not available", last)
     }
 
     fun decrypt64Value(encryptedData: String): String {
         synchronized(cryptoLock) {
-            if (encryptedData.isEmpty() || masterKey == null || isLikelyPlainText(encryptedData)) {
+            if (masterKey == null || !isCiphertext(encryptedData)) {
                 return encryptedData
             }
 
-            return try {
+            return safeRun(TAG, appContext, defaultValue = encryptedData) {
                 val combined = Base64.decode(encryptedData, Base64.DEFAULT)
-                if (combined.size < 12) return encryptedData
+                if (combined.size < 12) return@safeRun encryptedData
 
                 val iv = combined.copyOfRange(0, 12)
                 val ciphertext = combined.copyOfRange(12, combined.size)
 
-                val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-                val gcmSpec = GCMParameterSpec(128, iv)
-                cipher.init(Cipher.DECRYPT_MODE, masterKey, gcmSpec)
-
-                String(cipher.doFinal(ciphertext), Charsets.UTF_8)
-            } catch (e: Exception) {
-                LogUtils.e(TAG, "❌ Error decrypting value", e)
-                encryptedData
-            }
+                val decrypted = withRetries {
+                    val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+                    cipher.init(Cipher.DECRYPT_MODE, masterKey, GCMParameterSpec(128, iv))
+                    cipher.doFinal(ciphertext)
+                }
+                String(decrypted, Charsets.UTF_8)
+            } ?: encryptedData
         }
     }
 
@@ -515,13 +356,13 @@ object AppCryptoManager {
 
     private fun loadKeyMappings(context: Context) {
         synchronized(cryptoLock) {
-            try {
+            safeRun(TAG, appContext) {
                 val prefs = context.getSharedPreferences(SHARED_PREFS_NAME, Context.MODE_PRIVATE)
                 val json = prefs.getString("key_mappings", null)
 
                 if (json != null) {
                     val type = object : TypeToken<Map<String, String>>() {}.type
-                    val mappings = Gson().fromJson<Map<String, String>>(json, type)
+                    val mappings: Map<String, String> = Gson().fromJson(json, type)
 
                     mappings.forEach { (plainKey, encryptedKey) ->
                         keyCache[plainKey] = encryptedKey
@@ -530,21 +371,17 @@ object AppCryptoManager {
 
                     LogUtils.d(TAG, "✅ Loaded ${mappings.size} key mappings")
                 }
-            } catch (e: Exception) {
-                LogUtils.e(TAG, "❌ Error loading key mappings", e)
             }
         }
     }
 
     private fun saveKeyMappings(context: Context) {
         synchronized(cryptoLock) {
-            try {
+            safeRun(TAG, appContext) {
                 val prefs = context.getSharedPreferences(SHARED_PREFS_NAME, Context.MODE_PRIVATE)
                 val json = Gson().toJson(keyCache)
                 prefs.edit().putString("key_mappings", json).apply()
                 LogUtils.d(TAG, "💾 Saved ${keyCache.size} mappings")
-            } catch (e: Exception) {
-                LogUtils.e(TAG, "❌ Error saving key mappings", e)
             }
         }
     }
@@ -596,8 +433,13 @@ object AppCryptoManager {
                 override fun putString(key: String, value: String?): SharedPreferences.Editor {
                     synchronized(cryptoLock) {
                         val encryptedKey = encrypt64Key(key)
-                        val encryptedValue = if (value != null) encrypt64Value(value) else null
-                        changes[encryptedKey] = Pair(encryptedValue, false)
+                        try {
+                            val encryptedValue = if (value != null) encrypt64Value(value) else null
+                            changes[encryptedKey] = Pair(encryptedValue, false)
+                        } catch (e: IllegalStateException) {
+                            // The old value remains: better than a new one in clear
+                            LogUtils.e(TAG, "❌ Setting not saved: ${e.message}")
+                        }
                     }
                     return this
                 }
@@ -702,10 +544,8 @@ object AppCryptoManager {
             override fun getStringSet(key: String, defValues: MutableSet<String>?): MutableSet<String>? {
                 val json = getString(key, null)
                 return if (json != null) {
-                    try {
+                    safeRun<MutableSet<String>?>(TAG, appContext, defaultValue = defValues) {
                         Gson().fromJson(json, MutableSet::class.java) as MutableSet<String>
-                    } catch (e: Exception) {
-                        defValues
                     }
                 } else {
                     defValues
@@ -734,7 +574,7 @@ object AppCryptoManager {
         synchronized(cryptoLock) {
             LogUtils.d(TAG, "🧪 FULL TEST IN PROGRESS...")
 
-            return try {
+            return safeRun(TAG, appContext, defaultValue = false) {
                 // Test 1: Encrypting/Decrypting values
                 val testValue = "test_value_${System.currentTimeMillis()}"
                 val encryptedValue = encrypt64Value(testValue)
@@ -770,10 +610,7 @@ object AppCryptoManager {
                 LogUtils.d(TAG, "🧪 TEST COMPLETE: ${if (allPassed) "✅✅✅ PASSED" else "❌❌❌ FAILED"}")
 
                 allPassed
-            } catch (e: Exception) {
-                LogUtils.e(TAG, "❌ Test failed", e)
-                false
-            }
+            } ?: false
         }
     }
 
@@ -791,7 +628,7 @@ object AppCryptoManager {
                 append("• Master key: ${if (masterKey != null) "✅" else "❌"}\n")
                 append("• HMAC key: ${if (hmacKey != null) "✅" else "❌"}\n")
                 append("• Mappings: ${keyCache.size} keys\n")
-                append("• KeyStore: ${if (keyStore != null) "✅" else "❌"}\n")
+                append("• Key problem: ${keyProblem.ifEmpty { "-" }}\n")
 
                 if (keyCache.isNotEmpty()) {
                     append("\n📋 FIRST 5 MAPPINGS:\n")
@@ -821,7 +658,7 @@ object AppCryptoManager {
             // Test a sample of the key cache
             val entriesToTest = keyCache.entries.take(100) // Limit to 100 to avoid performance issues
             entriesToTest.forEach { (plain, encrypted) ->
-                try {
+                safeRun(TAG, appContext) {
                     val decrypted = decrypt64Value(encrypted)
                     if (decrypted == plain) {
                         successCount++
@@ -829,9 +666,6 @@ object AppCryptoManager {
                         failureCount++
                         LogUtils.e(TAG, "❌ Cache verification failed: '$plain' -> '$encrypted' -> '$decrypted'")
                     }
-                } catch (e: Exception) {
-                    failureCount++
-                    LogUtils.e(TAG, "❌ Cache verification exception for key", e)
                 }
             }
 

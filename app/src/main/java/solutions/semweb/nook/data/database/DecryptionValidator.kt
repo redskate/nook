@@ -7,10 +7,10 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.os.Handler
 import android.os.Looper
-import android.view.WindowManager
 import solutions.semweb.nook.BuildConfig
 import solutions.semweb.nook.LogUtils
 import solutions.semweb.nook.crypto.AppCryptoManager
+import solutions.semweb.nook.safeRun
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -32,6 +32,13 @@ object DecryptionValidator {
     private val failures = ConcurrentLinkedQueue<DecryptionFailure>()
     private var lastAlertTime = 0L
     private val ALERT_COOLDOWN = 3000L // 3 seconds between alerts
+
+    // Context for safeRun - set externally or use a global application context
+    private var appContext: Context? = null
+
+    fun init(context: Context) {
+        appContext = context.applicationContext
+    }
 
     data class ValidationStats(
         var attempts: Int = 0,
@@ -77,6 +84,8 @@ object DecryptionValidator {
         }
 
         return when {
+            // A password may contain anything, also Base64-like text
+            fieldName.contains("password", ignoreCase = true) -> decrypted.isNotEmpty()
             fieldName.contains("phone", ignoreCase = true) -> isValidPhoneNumber(decrypted)
             fieldName.contains("name", ignoreCase = true) -> isValidContactName(decrypted)
             fieldName.contains("text", ignoreCase = true) ||
@@ -164,32 +173,9 @@ object DecryptionValidator {
         val entityStats = stats.getOrPut(entityType) { ValidationStats() }
         entityStats.attempts++
 
-        try {
-            val decrypted = AppCryptoManager.decrypt64Value(encryptedValue)
-
-            // on problem we stop here...
-            if (decrypted == encryptedValue)
-            {
-                LogUtils.d("badDecryption"," condersation id: "+conversationId+" wrong decryption: "+fieldName+": "+decrypted)
-            }
-
-            // Validate the decryption result
-            if (isValidForField(decrypted, fieldName)) {
-                entityStats.successes++
-                return decrypted
-            } else {
-                // Suspicious result - log and attempt recovery
-                LogUtils.w(context, TAG,
-                    "⚠️ [$entityType] Decryption produced suspicious result for $fieldName: '${decrypted.take(50)}...'")
-
-                // Try recovery
-                val recovered = tryRecovery(encryptedValue, fieldName, context, entityType)
-                if (recovered != null && isValidForField(recovered, fieldName)) {
-                    entityStats.recoveries++
-                    return recovered
-                }
-            }
-        } catch (e: Exception) {
+        val decrypted = safeRun(TAG, context, defaultValue="") {
+            AppCryptoManager.decrypt64Value(encryptedValue)
+        } ?: run {
             // Special handling for fields that might be empty or optional
             if (fieldName == "contactName" || fieldName == "senderName" ||
                 fieldName == "encodingPassword" || fieldName == "additionalInfo") {
@@ -198,19 +184,80 @@ object DecryptionValidator {
                 return "" // Return empty string for optional fields instead of throwing
             }
 
-            LogUtils.e(context, TAG, "❌ [$entityType] Decryption failed for $fieldName", e)
+            LogUtils.e(context, TAG, "❌ [$entityType] Decryption failed for $fieldName")
             entityStats.failures++
 
             // Record failure for debug alert
+            val exception = RuntimeException("Decryption failed for $fieldName")
             recordFailure(
                 entityType = entityType,
                 fieldName = fieldName,
                 encryptedValue = encryptedValue,
-                exception = e,
+                exception = exception,
                 context = context,
                 conversationId = conversationId,
                 messageId = messageId
             )
+
+            // Try recovery if we haven't already
+            val recovered = tryRecovery(encryptedValue, fieldName, context, entityType)
+            if (recovered != null && isValidForField(recovered, fieldName)) {
+                entityStats.recoveries++
+                return recovered
+            }
+
+            // For optional fields, return empty string instead of throwing
+            if (fieldName == "contactName" || fieldName == "senderName" ||
+                fieldName == "encodingPassword" || fieldName == "additionalInfo") {
+                LogUtils.w(context, TAG, "⚠️ [$entityType] All recovery attempts failed for optional field $fieldName, returning empty string")
+                return ""
+            }
+
+            // All failed - throw with detailed error for required fields
+            val errorMsg = buildString {
+                append("Failed to decrypt $fieldName for $entityType")
+                conversationId?.let { append(" (conversation: $it)") }
+                messageId?.let { append(" (message: $it)") }
+            }
+
+            val finalException = RuntimeException(errorMsg)
+
+            // Record final failure
+            recordFailure(
+                entityType = entityType,
+                fieldName = fieldName,
+                encryptedValue = encryptedValue,
+                exception = finalException,
+                context = context,
+                conversationId = conversationId,
+                messageId = messageId,
+                isFinal = true
+            )
+
+            throw finalException
+        }
+
+        // on problem we stop here...
+        if (decrypted == encryptedValue)
+        {
+            LogUtils.d("badDecryption"," conversation id: "+conversationId+" wrong decryption: "+fieldName+": "+decrypted.take(4)+"...")
+        }
+
+        // Validate the decryption result
+        if (isValidForField(decrypted, fieldName)) {
+            entityStats.successes++
+            return decrypted
+        } else {
+            // Suspicious result - log and attempt recovery
+            LogUtils.w(context, TAG,
+                "⚠️ [$entityType] Decryption produced suspicious result for $fieldName: '${decrypted.take(50)}...'")
+
+            // Try recovery
+            val recovered = tryRecovery(encryptedValue, fieldName, context, entityType)
+            if (recovered != null && isValidForField(recovered, fieldName)) {
+                entityStats.recoveries++
+                return recovered
+            }
         }
 
         // Try recovery if we haven't already
@@ -264,9 +311,11 @@ object DecryptionValidator {
         messageId: Long? = null,
         isFinal: Boolean = false
     ) {
-        val stackTrace = StringWriter().apply {
-            exception.printStackTrace(PrintWriter(this))
-        }.toString()
+        val stackTrace = safeRun(TAG, context, defaultValue = "Stack trace unavailable") {
+            StringWriter().apply {
+                exception.printStackTrace(PrintWriter(this))
+            }.toString()
+        }
 
         val failure = DecryptionFailure(
             entityType = entityType,
@@ -315,9 +364,13 @@ object DecryptionValidator {
         }
         lastAlertTime = now
 
-        try {
+        safeRun(TAG, context, onError = { e ->
+            LogUtils.e(TAG, "Failed to post alert", e)
+        }) {
             Handler(Looper.getMainLooper()).post {
-                try {
+                safeRun(TAG, context, onError = { innerE ->
+                    LogUtils.e(TAG, "Failed to show alert dialog", innerE)
+                }) {
                     // Create the dialog
                     val alertDialog = AlertDialog.Builder(context)
                         .setTitle("🔐 DECRYPTION FAILED (DEBUG)")
@@ -330,42 +383,9 @@ object DecryptionValidator {
 
                     // Only try to set window type if we have the permission and it's necessary
                     // Better approach: Use the dialog as-is without overlay type
-                    try {
-                        alertDialog.show()
-                    } catch (e: WindowManager.BadTokenException) {
-                        // If showing fails, try to get an activity context
-                        LogUtils.w( context,TAG, "Could not show dialog with current context, trying to get activity")
-
-                        // Try to get an activity from the context
-                        var activity: Activity? = null
-                        if (context is Activity) {
-                            activity = context
-                        } else if (context is ContextWrapper) {
-                            activity = findActivity(context)
-                        }
-
-                        if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
-                            // Recreate dialog with activity context
-                            val activityDialog = AlertDialog.Builder(activity)
-                                .setTitle("🔐 DECRYPTION FAILED (DEBUG)")
-                                .setMessage(buildAlertMessage(failure))
-                                .setPositiveButton("OK") { dialog, _ -> dialog.dismiss() }
-                                .setNeutralButton("Copy Details") { _, _ ->
-                                    copyToClipboard(activity, buildDetailsText(failure))
-                                }
-                                .create()
-                            activityDialog.show()
-                        } else {
-                            // Fall back to just logging
-                            LogUtils.e(TAG, "Cannot show dialog - no valid activity context")
-                        }
-                    }
-                } catch (e: Exception) {
-                    LogUtils.e(TAG, "Failed to show alert dialog", e)
+                    alertDialog.show()
                 }
             }
-        } catch (e: Exception) {
-            LogUtils.e(TAG, "Failed to post alert", e)
         }
     }
 
@@ -418,10 +438,12 @@ object DecryptionValidator {
     }
 
     private fun copyToClipboard(context: Context, text: String) {
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-        val clip = android.content.ClipData.newPlainText("Decryption Failure Details", text)
-        clipboard.setPrimaryClip(clip)
-        android.widget.Toast.makeText(context, "Details copied to clipboard", android.widget.Toast.LENGTH_SHORT).show()
+        safeRun(TAG, context) {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            val clip = android.content.ClipData.newPlainText("Decryption Failure Details", text)
+            clipboard.setPrimaryClip(clip)
+            android.widget.Toast.makeText(context, "Details copied to clipboard", android.widget.Toast.LENGTH_SHORT).show()
+        }
     }
 
     /**
@@ -482,9 +504,8 @@ object DecryptionValidator {
         messageId: Long? = null
     ): Map<String, String>? {
         if (encryptedJson == null) return null
-
-        try {
-            val decryptedJson = safeDecryptNonNull(
+        val decryptedJson = safeRun(TAG, context, defaultValue=null) {
+            safeDecryptNonNull(
                 encryptedValue = encryptedJson,
                 fieldName = "metadata_json",
                 context = context,
@@ -492,26 +513,27 @@ object DecryptionValidator {
                 conversationId = conversationId,
                 messageId = messageId
             )
-
-            // Parse JSON
-            return com.google.gson.Gson().fromJson(decryptedJson, Map::class.java) as Map<String, String>
-
-        } catch (e: Exception) {
-            LogUtils.e(context, TAG, "❌ [$entityType] Failed to parse metadata", e)
-
-            // Record failure
+        } ?: run {
+            LogUtils.e(context, TAG, "❌ [$entityType] Failed to parse metadata")
             recordFailure(
                 entityType = entityType,
                 fieldName = "metadata_json",
                 encryptedValue = encryptedJson,
-                exception = e,
+                exception = RuntimeException("Decryption failed for metadata_json"),
                 context = context,
                 conversationId = conversationId,
                 messageId = messageId,
                 isFinal = true
             )
-
             return null
+        }
+
+        // Parse JSON
+        return safeRun(TAG, context, defaultValue = null) {
+            val gson = com.google.gson.Gson()
+            val type = object : com.google.gson.reflect.TypeToken<Map<String, String>>() {}.type
+            val jsonString: String = decryptedJson
+            gson.fromJson<Map<String, String>>(jsonString, type)
         }
     }
 
@@ -524,7 +546,7 @@ object DecryptionValidator {
         context: Context,
         entityType: String
     ): String? {
-        try {
+        return safeRun(TAG, context, defaultValue="") {
             LogUtils.i(context, TAG,
                 "🔄 [$entityType] Attempting recovery for $fieldName")
 
@@ -562,27 +584,20 @@ object DecryptionValidator {
             )
 
             for ((index, attempt) in recoveryAttempts.withIndex()) {
-                try {
-                    val result = attempt()
-                    if (!looksLikeEncrypted(result) && isValidForField(result, fieldName)) {
-                        LogUtils.i(context, TAG,
-                            "✅ [$entityType] Recovery attempt ${index + 1} succeeded for $fieldName")
-                        return result
-                    }
-                } catch (e: Exception) {
-                    // Continue to next attempt
+                val result = safeRun(TAG, context, defaultValue="") {
+                    attempt()
+                }
+                if (result != null && !looksLikeEncrypted(result) && isValidForField(result, fieldName)) {
+                    LogUtils.i(context, TAG,
+                        "✅ [$entityType] Recovery attempt ${index + 1} succeeded for $fieldName")
+                    return@safeRun result
                 }
             }
 
             LogUtils.e(context, TAG,
                 "❌ [$entityType] All recovery attempts failed for $fieldName")
-
-        } catch (e: Exception) {
-            LogUtils.e(context, TAG,
-                "❌ [$entityType] Recovery process failed for $fieldName", e)
+            null
         }
-
-        return null
     }
 
     /**

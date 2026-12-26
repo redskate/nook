@@ -130,6 +130,7 @@ data class ChatMessageEntity(
     fun toDomain(context: Context): ChatMessage {
         return ChatMessage(
             id = this.id,
+            conversationId = this.conversationId,
             text = DecryptionValidator.safeDecryptNonNull(
                 text, "text", context, "ChatMessage",
                 conversationId = this.conversationId,
@@ -145,19 +146,19 @@ data class ChatMessageEntity(
                 conversationId = this.conversationId,
                 messageId = this.id
             ),
-            timestamp = timestamp,
             trans_timestamp = trans_timestamp,
+            timestamp = timestamp,
             isDecoded = isDecoded,
             isOutgoing = isOutgoing,
             isSent = isSent,
-            isYMessage = isYMessage,
             isSystemMessage = isSystemMessage,
-            isReplaced = isReplaced,
             metadata = DecryptionValidator.safeDecryptMap(
                 metadataJson, context, "ChatMessage",
                 conversationId = this.conversationId,
                 messageId = this.id
-            )
+            ),
+            isYMessage = isYMessage,
+            isReplaced = isReplaced,
         )
     }
 

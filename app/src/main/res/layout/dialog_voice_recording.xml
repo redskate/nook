@@ -1,0 +1,118 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:app="http://schemas.android.com/apk/res-auto"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:padding="16dp">
+
+    <TextView
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/voice_recording"
+        android:textSize="18sp"
+        android:textStyle="bold"
+        android:gravity="center"
+        android:layout_marginBottom="16dp" />
+
+    <TextView
+        android:id="@+id/recording_status_text"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/recording_in_progress"
+        android:textSize="14sp"
+        android:gravity="center"
+        android:layout_marginBottom="8dp" />
+
+    <TextView
+        android:id="@+id/recording_timer"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="00:00"
+        android:textSize="48sp"
+        android:gravity="center"
+        android:fontFamily="monospace"
+        android:textColor="@color/intensive_green"
+        android:layout_marginBottom="16dp" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center"
+        android:layout_marginBottom="16dp">
+
+        <ProgressBar
+            android:id="@+id/recording_progress"
+            style="?android:attr/progressBarStyleHorizontal"
+            android:layout_width="match_parent"
+            android:layout_height="8dp"
+            android:max="300"
+            android:progress="0"
+            android:progressTint="@color/intensive_green" />
+    </LinearLayout>
+
+    <TextView
+        android:id="@+id/recording_max_time"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="@string/max_5_minutes"
+        android:textSize="12sp"
+        android:gravity="end"
+        android:textColor="@color/gray_label"
+        android:layout_marginBottom="16dp" />
+
+    <!-- Stop button -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/stop_button"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:text="@string/stop"
+            android:drawableStart="@drawable/ic_stop"
+            android:drawablePadding="8dp"
+            android:visibility="visible"
+            app:cornerRadius="24dp"
+            app:backgroundTint="@color/intensive_green"
+            android:textColor="@android:color/white" />
+
+    </LinearLayout>
+
+    <!-- Send/Discard buttons -->
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="horizontal"
+        android:gravity="center"
+        android:layout_marginTop="16dp">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/send_audio_button"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:text="@string/send_audio"
+            android:visibility="gone"
+            android:layout_marginEnd="8dp"
+            app:cornerRadius="24dp"
+            app:backgroundTint="@color/intensive_green"
+            android:textColor="@android:color/white" />
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/discard_audio_button"
+            android:layout_width="wrap_content"
+            android:layout_height="48dp"
+            android:text="@string/discard"
+            android:visibility="gone"
+            android:layout_marginStart="8dp"
+            app:cornerRadius="24dp"
+            app:backgroundTint="@color/intensive_green"
+            android:textColor="@android:color/white" />
+
+    </LinearLayout>
+
+</LinearLayout>

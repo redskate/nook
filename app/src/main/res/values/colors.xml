@@ -24,6 +24,9 @@
     <color name="gray_3">#757575</color>
     <color name="blue_version">#42A5F5</color>
 
+    <color name="encrypted_message_incoming">#FFA5D6A7</color>
+    <color name="encrypted_message_outgoing">#FF4CAF50</color>
+
     <color name="default_encryption_outgoing">#FF4081</color>
     <color name="default_encryption_incoming">#FFaBfF</color> <!-- Brighter version -->
 
@@ -33,10 +36,12 @@
 
     <color name="link_blue_navy">#000080</color>     <!-- Blu navy -->
     <color name="link_blue_midnight">#191970</color> <!-- Midnight blue -->
-    <!--
-       <color name="plaintext_background">#FFF8E1</color> < Light yellow background --><![CDATA[
-    -->
-    ]]><!-- Light yellow background -->
 
+    <color name="blue_relay_both_present">#1E88E5</color>     <!-- Blue for both users in relay room -->
+    <color name="green_blue_relay_registered">#00897B</color>  <!-- Teal for relay registered only -->
+
+
+    <color name="holo_red_dark">#CC0000</color>
+    <color name="holo_orange_dark">#FF8800</color>
 
 </resources>

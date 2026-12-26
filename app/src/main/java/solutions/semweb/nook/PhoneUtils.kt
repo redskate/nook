@@ -2,7 +2,11 @@ package solutions.semweb.nook
 
 object PhoneUtils {
     fun normalizePhoneNumber(number: String): String {
-        return number
+        var phoneNumber = number
+        if (!phoneNumber.startsWith("+"))
+            phoneNumber = "+"+phoneNumber
+
+        return phoneNumber
             .replace("[^0-9+]".toRegex(), "")
             .let {
                 if (it.startsWith("00")) "+${it.substring(2)}"

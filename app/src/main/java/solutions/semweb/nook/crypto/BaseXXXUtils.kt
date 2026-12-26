@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Build
 import androidx.annotation.RequiresApi
 import solutions.semweb.nook.LogUtils
+import solutions.semweb.nook.safeRun
 import java.time.Instant
 import java.time.LocalDateTime
 import java.time.ZoneId
@@ -19,6 +20,8 @@ import java.util.concurrent.ConcurrentHashMap
  */
 object BaseXXXUtils {
 
+    private const val TAG = "BaseXXXUtils"
+
     private val alphabetCache = ConcurrentHashMap<Int, String>()
     private val validationStats = ConcurrentHashMap<Int, ValidationResult>()
 
@@ -33,16 +36,14 @@ object BaseXXXUtils {
     // Original alphabet > 1024  (but not yet 2048)
     // Never use #'" in alphabet!
     private const val alphabet =
-        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!\$%&()*+,-./:;<=>?@[]^_`{|}~¡¢£¥§©ª«¬®°±²³µ¶·¸¹º»¼½¾¿ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóôõö÷øùúûüýþÿĀāĂăĄąĆćĈĉĊċČčĎďĐđĒēĔĕĖėĘęĚěĜĝĞğĠġĢģĤĥĦħĨĩĪīĬĭĮįİıĲĳĴĵĶķĸĹĺĻļĽľĿŀŁłŃńŅņŇňŉŊŋŌōŎŏŐőŒœŔŕŖŗŘřŚśŜŝŞşŠšŢţŤťŦŧŨũŪūŬŭŮůŰűŲųŴŵŶŷŸŹźŻżŽžſƀƁƂƃƄƅƆƇƈƉƊƋƌƍƎƏƐƑƒƓƔƕƖƗƘƙƚƛƜƝƞƟƠơƢƣƤƥƦƧƨƩƪƫƬƭƮƯưƱƲƳƴƵƶƷƸƹƺƻƼƽƾƿǀǁǂǃǄǅǆǇǈǉǊǋǌǍǎǏǐǑǒǓǔǕǖǗǘǙǚǛǜǝǞǟǠǡǢǣǤǥǦǧǨǩǪǫǬǭǮǯǰǱǲǳǴǵǶǷǸǹǺǻǼǽǾǿȀȁȂȃȄȅȆȇȈȉȊȋȌȍȎȏȐȑȒȓȔȕȖȗȘșȚțȜȝȞȟȠȡȢȣȤȥȦȧȨȩȪȫȬȭȮȯȰȱȲȳȴȵȶȷȸȹȺȻȼȽȾȿɀɁɂɃɄɅɆɇɈɉɊɋɌɍɎɏɐɑɒɓɔɕɖɗɘəɚɛɜɝɞɟɠɡɢɣɤɥɦɧɨɩɪɫɬɭɮɯɰɱɲɳɴɵɶɷɸɹɺɻɼɽɾɿʀʁʂʃʄʅʆʇʈʉʊʋʌʍʎʏʐʑʒʓʔʕʖʗʘʙʚʛʜʝʞʟʠʡʢʣʤʥʦʧʨʩʪʫʬʭЀЁЂЃЄЅІЇЈЉЊЋЌЍЎЏАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдежзийклмнопрстуфхцчшщъыьэюяѐёђѓєѕіїјљњћќѝўџѠѡѢѣѤѥѦѧѨѩѪѫѬѭѮѯѰѱѲѳѴѵѶѷѸѹѺѻѼѽѾѿҀҁ҂҃҄ҊҋҌҍҎҏҐґҒғҔҕҖҗҘҙҚқҜҝҞҟҠҡҢңҤҥҦҧҨҩҪҫҬҭҮүҰұҲҳҴҵҶҷҸҹҺһҼҽҾҿӀӁӂӃӄӅӆӇӈӉӊӋӌӍӎӏӐӑӒӓӔӕӖӗӘәӚӛӜӝӞӟӠӡӢӣӤӥӦӧӨөӪӫӬӭӮӯӰӱӲӳӴӵӶӷӸӹӺӻӼӽӾӿԀԁԂԃԄԅԆԇԈԉԊԋԌԍԎԏԐԑԒԓԔԕԖԗԘԙԚԛԜԝԞԟԠԡԢԣԤԥԦԧԨԩԪԫԬԭԮԯᎠᎡᎢᎣᎤᎥᎦᎧᎨᎩᎪᎫᎬᎭᎮᎯᎰᎱᎲᎳᎴᎵᎶᎷᎸᎹᎺᎻᎼᎽᎾᎿᏀᏁᏂᏃᏄᏅᏆᏇᏈᏉᏊᏋᏌᏍᏎᏏᏐᏑᏒᏓᏔᏕᏖᏗᏘᏙᏚᏛᏜᏝᏞᏟᏠᏡᏢᏣᏤᏥᏦᏧᏨᏩᏪᏫᏬᏭᏮᏯᏰᏱᏲᏳᏴᏵ\u13F6\u13F7ᏸᏹᏺᏻᏼᏽḀḁḂḃḄḅḆḇḈḉḊḋḌḍḎḏḐḑḒḓḔḕḖḗḘḙḚḛḜḝḞḟḠḡḢḣḤḥḦḧḨḩḪḫḬḭḮḯḰḱḲḳḴḵḶḷḸḹḺḻḼḽḾḿṀṁṂṃṄṅṆṇṈṉṊṋṌṍṎṏṐṑṒṓṔṕṖṗṘṙṚṛṜṝṞṟṠṡṢṣṤṥṦṧṨṩṪṫṬṭṮṯṰṱṲṳṴṵṶṷṸṹṺṻṼṽṾṿẀẁẂẃẄẅẆẇẈẉẊẋẌẍẎẏẐẑẒẓẔẕẖẗẘẙẚẛẜẝẞẟẠạẢảẤấẦầẨẩẪẫẬậẮắẰằẲẳẴẵẶặẸẹẺẻẼẽẾếỀềỂểỄễỆệỈỉỊịỌọỎỏỐốỒồỔổỖỗỘộỚớỜờỞởỠỡỢợỤụỦủỨứỪừỬửỮữỰựỲỳỴỵỶỷỸỹỺỻỼỽỾỿἀἁἂἃἄἅἆἇἈἉἊἋἌἍἎἏἐἑἒἓἔἕἘἙἚἛἜἝἠἡἢἣἤἥἦἧἨἩἪἫἬἭἮἯἰἱἲἳἴἵἶἷἸἹἺἻἼἽἾἿὀὁὂὃὄὅὈὉὊὋὌὍὐὑὒὓὔὕὖὗὙὛὝὟὠὡὢὣὤὥὦὧὨὩὪὫὬὭὮὯὰάὲέὴήὶίὸόὺύὼώᾀᾁᾂᾃᾄᾅᾆᾇᾈᾉᾊᾋᾌᾍᾎᾏᾐᾑᾒᾓᾔᾕᾖᾗᾘᾙᾚᾛᾜᾝᾞᾟᾠᾡᾢᾣᾤᾥᾦᾧᾨᾩᾪᾫᾬᾭᾮᾯᾰᾱᾲᾳᾴᾶᾷᾸᾹᾺΆᾼ᾽ι῀῁ῂῃῄῆῇῈΈῊΉῌ῍῎῏ῐῑῒΐῖῗῘῙῚΊ῝῞῟ῠῡῢΰῤῥῦῧῨῩῪΎῬ῭΅ῲῳῴῶῷῸΌῺΏῼ"
+        "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz!\$%&()*+,-./:;<=>?@[]^_`{|}~¡¢£¥§©ª«¬®°±²³µ¶·¸¹º»¼½¾¿ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖ×ØÙÚÛÜÝÞßàáâãäåæçèéêëìíîïðñòóôõö÷øùúûüýþÿĀāĂăĄąĆćĈĉĊċČčĎďĐđĒēĔĕĖėĘęĚěĜĝĞğĠġĢģĤĥĦħĨĩĪīĬĭĮįİıĲĳĴĵĶķĸĹĺĻļĽľĿŀŁłŃńŅņŇňŉŊŋŌōŎŏŐőŒœŔŕŖŗŘřŚśŜŝŞşŠšŢţŤťŦŧŨũŪūŬŭŮůŰűŲųŴŵŶŷŸŹźŻżŽžſƀƁƂƃƄƅƆƇƈƉƊƋƌƍƎƏƐƑƒƓƔƕƖƗƘƙƚƛƜƝƞƟƠơƢƣƤƥƦƧƨƩƪƫƬƭƮƯưƱƲƳƴƵƶƷƸƹƺƻƼƽƾƿǀǁǂǃǄǅǆǇǈǉǊǋǌǍǎǏǐǑǒǓǔǕǖǗǘǙǚǛǜǝǞǟǠǡǢǣǤǥǦǧǨǩǪǫǬǭǮǯǰǱǲǳǴǵǶǷǸǹǺǻǼǽǾǿȀȁȂȃȄȅȆȇȈȉȊȋȌȍȎȏȐȑȒȓȔȕȖȗȘșȚțȜȝȞȟȠȡȢȣȤȥȦȧȨȩȪȫȬȭȮȯȰȱȲȳȴȵȶȷȸȹȺȻȼȽȾȿɀɁɂɃɄɅɆɇɈɉɊɋɌɍɎɏɐɑɒɓɔɕɖɗɘəɚɛɜɝɞɟɠɡɢɣɤɥɦɧɨɩɪɫɬɭɮɯɰɱɲɳɴɵɶɷɸɹɺɻɼɽɾɿʀʁʂʃʄʅʆʇʈʉʊʋʌʍʎʏʐʑʒʓʔʕʖʗʘʙʚʛʜʝʞʟʠʡʢʣʤʥʦʧʨʩʪʫʬʭЀЁЂЃЄЅІЇЈЉЊЋЌЍЎЏАБВГДЕЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯабвгдежзийклмнопрстуфхцчшщъыьэюяѐёђѓєѕіїјљњћќѝўџѠѡѢѣѤѥѦѧѨѩѪѫѬѭѮѯѰѱѲѳѴѵѶѷѸѹѺѻѼѽѾѿҀҁ҂҃҄ҊҋҌҍҎҏҐґҒғҔҕҖҗҘҙҚқҜҝҞҟҠҡҢңҤҥҦҧҨҩҪҫҬҭҮүҰұҲҳҴҵҶҷҸҹҺһҼҽҾҿӀӁӂӃӄӅӆӇӈӉӊӋӌӍӎӏӐӑӒӓӔӕӖӗӘәӚӛӜӝӞӟӠӡӢӣӤӥӦӧӨөӪӫӬӭӮӯӰ�ӲӳӴӵӶӷӸӹӺӻӼӽӾӿԀԁԂԃԄԅԆԇԈԉԊԋԌԍԎԏԐԑԒԓԔԕԖԗԘԙԚԛԜԝԞԟԠԡԢԣԤԥԦԧԨԩԪԫԬԭԮԯᎠᎡᎢᎣᎤᎥᎦᎧᎨᎩᎪᎫᎬᎭᎮᎯᎰᎱᎲᎳᎴᎵᎶᎷᎸᎹᎺᎻᎼᎽᎾᎿᏀᏁᏂᏃᏄᏅᏆᏇᏈᏉᏊᏋᏌᏍᏎᏏᏐᏑᏒᏓᏔᏕᏖᏗᏘᏙᏚᏛᏜᏝᏞᏟᏠᏡᏢᏣᏤᏥᏦᏧᏨᏩᏪᏫᏬᏭᏮᏯᏰᏱᏲᏳᏴᏵ\u13F6\u13F7ᏸᏹᏺᏻᏼᏽḀḁḂḃḄḅḆḇḈḉḊḋḌḍḎḏḐḑḒḓḔḕḖḗḘḙḚḛḜḝḞḟḠḡḢḣḤḥḦḧḨḩḪḫḬḭḮḯḰḱḲḳḴḵḶḷḸḹḺḻḼḽḾḿṀṁṂṃṄṅṆṇṈṉṊṋṌṍṎṏṐṑṒṓṔṕṖṗṘṙṚṛṜṝṞṟṠṡṢṣṤṥṦṧṨṩṪṫṬṭṮṯṰṱṲṳṴṵṶṷṸṹṺṻṼṽṾṿẀẁẂẃẄẅẆẇẈẉẊẋẌẍẎẏẐẑẒẓẔẕẖẗẘẙẚẛẜẝẞẟẠạẢảẤấẦầẨẩẪẫẬậẮắẰằẲẳẴẵẶặẸẹẺẻẼẽẾếỀềỂểỄễỆệỈỉỊịỌọỎỏỐốỒồỔổỖỗỘộỚớỜờỞởỠỡỢợỤụỦủỨứỪừỬửỮữỰựỲỳỴỵỶỷỸỹỺỻỼỽỾỿἀἁἂἃἄἅἆἇἈἉἊἋἌἍἎἏἐἑἒἓἔἕἘἙἚἛἜἝἠἡἢἣἤἥἦἧἨἩἪἫἬἭἮἯἰἱἲἳἴἵἶἷἸἹἺἻἼἽἾἿὀὁὂὃὄὅὈὉὊὋὌὍὐὑὒὓὔὕὖὗὙὛὝὟὠὡὢὣὤὥὦὧὨὩὪὫὬὭὮὯὰάὲέὴήὶίὸόὺύὼώᾀᾁᾂᾃᾄᾅᾆᾇᾈᾉᾊᾋᾌᾍᾎᾏᾐᾑᾒᾓᾔᾕᾖᾗᾘᾙᾚᾛᾜᾝᾞᾟᾠᾡᾢᾣᾤᾥᾦᾧᾨᾩᾪᾫᾬᾭᾮᾯᾰᾱᾲᾳᾴᾶᾷᾸᾹᾺΆᾼ᾽ι῀῁ῂῃῄῆῇῈΈῊΉῌ῍῎῏ῐῑῒΐῖῗῘῙῚΊ῝῞῟ῠῡῢΰῤῥῦῧῨῩῪΎῬ῭΅ῲῳῴῶῷῸΌῺΏῼ"
 
     init {
-        try {
+        safeRun(TAG, context = null) {
             listOf(32, 64, 256).forEach { base ->
                 getAlphabet(base)
             }
-            LogUtils.d(null, "BaseXXXUtils", "✅ Alphabets preloaded: ${alphabetCache.keys}")
-        } catch (e: Exception) {
-            LogUtils.e(null, "BaseXXXUtils", "⚠️  Error preloading alphabets: ${e.message}")
+            LogUtils.d(null, TAG, "✅ Alphabets preloaded: ${alphabetCache.keys}")
         }
     }
 
@@ -106,7 +107,7 @@ object BaseXXXUtils {
         }
 
         if (result.length < base) {
-            LogUtils.w(null, "BaseXXXUtils", "⚠️ Could only select ${result.length}/$base unique chars, filling remaining")
+            LogUtils.w(null, TAG, "⚠️ Could only select ${result.length}/$base unique chars, filling remaining")
             fillRemainingChars(result, selectedChars, base)
         }
 
@@ -117,7 +118,7 @@ object BaseXXXUtils {
             val errorMsg = "Alphabet for base $base is invalid: " +
                     "length=${validation.length} (expected=$base), " +
                     "duplicates=${validation.duplicates.size}"
-            LogUtils.e(null, "BaseXXXUtils", errorMsg)
+            LogUtils.e(null, TAG, errorMsg)
             throw IllegalArgumentException(errorMsg)
         }
 
@@ -132,7 +133,7 @@ object BaseXXXUtils {
         alphabetCache[cacheKey] = normalizedAlphabet
         validationStats[cacheKey] = validation
 
-        LogUtils.d(null, "BaseXXXUtils",
+        LogUtils.d(null, TAG,
             "📊 Alphabet base $base${if (scramblePasswd.isNotEmpty()) " (scrambled)" else ""} " +
                     "generated and validated: length=${validation.length}")
 
@@ -203,7 +204,7 @@ object BaseXXXUtils {
     }
 
     private fun generateCustomAlphabet(base: Int): String {
-        LogUtils.w(null, "BaseXXXUtils", "⚠️ Generating custom alphabet for base $base")
+        LogUtils.w(null, TAG, "⚠️ Generating custom alphabet for base $base")
 
         val builder = StringBuilder()
         val usedChars = mutableSetOf<Char>()
@@ -219,11 +220,11 @@ object BaseXXXUtils {
 
             if (codePoint > 0x10FFFF) {
                 codePoint = 33
-                LogUtils.w(null, "BaseXXXUtils", "↩️ Restarting alphabet generation for base $base")
+                LogUtils.w(null, TAG, "↩️ Restarting alphabet generation for base $base")
             }
 
             if (builder.length > base * 2) {
-                LogUtils.e(null, "BaseXXXUtils", "⏱️ Timeout generating alphabet for base $base")
+                LogUtils.e(null, TAG, "⏱️ Timeout generating alphabet for base $base")
                 break
             }
         }
@@ -295,10 +296,34 @@ object BaseXXXUtils {
         for (i in encoded.indices) {
             val char = encoded[i]
             val byteValue = reverseMap[char]
-            require(byteValue != null) { "Invalid character for base256: $char" }
+
+            // Skip validation for the checkmark character (✅)
+            if (byteValue == null && char == '\u2705') {
+                // Map the checkmark to a specific byte value or skip it
+                // Option 1: Map to a specific byte value (e.g., 0)
+                result[i] = 0.toByte()
+                continue
+            }
+
+            require(byteValue != null) { "Invalid $i character for base256: $char in string ($encoded)" }
             result[i] = byteValue.toByte()
         }
         return result
+    }
+
+    /**
+     * ENCODE BYTES: Convert byte array to string using specified base and password
+     * This is the primary method for encoding raw bytes (used in file transfers)
+     */
+    fun encodeBytes(bytes: ByteArray, base: Int = DEFAULT_BASE, password: String = ""): String {
+        val alphabet = getAlphabet(base, password)
+
+        return when (base) {
+            256 -> encodeBase256(bytes, alphabet)
+            64 -> encodeBase64(bytes, alphabet)
+            32 -> encodeBase32(bytes, alphabet)
+            else -> encodeGeneric(bytes, base, alphabet)
+        }
     }
 
     // ========== BASE64 - 6 BITS PER CHAR ==========
@@ -483,8 +508,15 @@ object BaseXXXUtils {
         base: Int,
         encodingPassword: String = ""
     ): DecodeResult {
-        return try {
-            LogUtils.d(null, "BaseXXXUtils", "🛠️ Decoding Base$base...")
+        return safeRun(TAG, context = null, defaultValue = DecodeResult(
+            original = encodedMessage,
+            decoded = "ERROR: Decoding Base$base failed",
+            scheme = "n/d",
+            encoding = "BASE$base",
+            success = false,
+            notes = "Decoding failed"
+        )) {
+            LogUtils.d(null, TAG, "🛠️ Decoding Base$base...")
 
             val alphabet = getAlphabet(base, encodingPassword)
 
@@ -492,8 +524,21 @@ object BaseXXXUtils {
                 .replace("\\s".toRegex(), "")
                 .filter { alphabet.contains(it) }
 
+            // Many unknown characters = another alphabet (other encoding or password), not a small defect
+            val meaningful = encodedMessage.count { !it.isWhitespace() }
+            if ((meaningful - cleanBaseXXX.length) * 10 > meaningful) {
+                return@safeRun DecodeResult(
+                    original = encodedMessage,
+                    decoded = "ERROR: Decoding Base$base failed - different alphabet",
+                    scheme = "n/d",
+                    encoding = "BASE$base",
+                    success = false,
+                    notes = "BASE$base different alphabet",
+                )
+            }
+
             if (cleanBaseXXX.isEmpty()) {
-                return DecodeResult(
+                return@safeRun DecodeResult(
                     original = encodedMessage,
                     decoded = "ERROR: Decoding Base$base failed - empty data",
                     scheme = "n/d",
@@ -505,7 +550,7 @@ object BaseXXXUtils {
 
             val decodedBytes = decodeBasic(cleanBaseXXX, base, encodingPassword)
             if (decodedBytes.isEmpty()) {
-                return DecodeResult(
+                return@safeRun DecodeResult(
                     original = encodedMessage,
                     decoded = "ERROR: Decoding BASE$base failed - invalid data",
                     scheme = "n/d",
@@ -518,7 +563,7 @@ object BaseXXXUtils {
             val decodedText = String(decodedBytes, Charsets.UTF_8)
 
             if (!isTextReadable(decodedText)) {
-                return DecodeResult(
+                return@safeRun DecodeResult(
                     original = encodedMessage,
                     decoded = "ERROR: Decoded text not readable",
                     scheme = "n/d",
@@ -536,17 +581,6 @@ object BaseXXXUtils {
                 success = true,
                 notes = "Base$base decoded (${decodedBytes.size} byte)",
             )
-
-        } catch (e: Exception) {
-            LogUtils.e(null, "BaseXXXUtils", "❌ Errore decodifica Base$base", e)
-            DecodeResult(
-                original = encodedMessage,
-                decoded = "ERROR BASE$base: ${e.message}",
-                scheme = "n/d",
-                encoding = "BASE$base",
-                success = false,
-                notes = "Decoding failed: ${e.javaClass.simpleName}",
-            )
         }
     }
 
@@ -557,11 +591,9 @@ object BaseXXXUtils {
     }
 
     fun isValidBaseXXX(str: String, base: Int = DEFAULT_BASE): Boolean {
-        return try {
+        return safeRun(TAG, context = null, defaultValue = false) {
             val alphabet = getAlphabet(base)
             str.isNotEmpty() && str.all { alphabet.contains(it) }
-        } catch (e: Exception) {
-            false
         }
     }
 
@@ -728,35 +760,26 @@ object BaseXXXUtils {
         }
 
         fun getCurrentTimezoneOffsetHours(context: Context? = null): Int {
-            return try {
+            return safeRun(TAG, context = context, defaultValue = 0) {
                 val timeZone = TimeZone.getDefault()
                 val offsetMillis = timeZone.getOffset(System.currentTimeMillis())
                 offsetMillis / (1000 * 60 * 60)
-            } catch (e: Exception) {
-                LogUtils.e(null, "SecondTimestamp", "Error getting timezone", e)
-                0
             }
         }
 
         fun convertUtcToLocal(utcTimestamp: Long, context: Context? = null): Long {
-            return try {
+            return safeRun(TAG, context = context, defaultValue = utcTimestamp) {
                 val timeZone = TimeZone.getDefault()
                 val offsetMillis = timeZone.getOffset(utcTimestamp)
                 utcTimestamp + offsetMillis
-            } catch (e: Exception) {
-                LogUtils.e(null, "SecondTimestamp", "Error converting timezone", e)
-                utcTimestamp
             }
         }
 
         fun convertLocalToUtc(localTimestamp: Long, context: Context? = null): Long {
-            return try {
+            return safeRun(TAG, context = context, defaultValue = localTimestamp) {
                 val timeZone = TimeZone.getDefault()
                 val offsetMillis = timeZone.getOffset(localTimestamp)
                 localTimestamp - offsetMillis
-            } catch (e: Exception) {
-                LogUtils.e(null, "SecondTimestamp", "Errore conversione timezone", e)
-                localTimestamp
             }
         }
 

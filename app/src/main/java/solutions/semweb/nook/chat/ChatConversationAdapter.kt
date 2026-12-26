@@ -1,5 +1,6 @@
 package solutions.semweb.nook.chat
 
+import android.content.Context
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -8,16 +9,22 @@ import androidx.recyclerview.widget.RecyclerView
 import solutions.semweb.nook.ChatConversation
 import solutions.semweb.nook.R
 import solutions.semweb.nook.crypto.EncryptionMapper
+import solutions.semweb.nook.safeRun
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 
 class ChatConversationAdapter(
+    private val context: Context,
     private var conversations: List<ChatConversation>,
     private val onItemClick: (ChatConversation) -> Unit,
     private val onItemLongClick: (ChatConversation, View) -> Unit
 ) : RecyclerView.Adapter<ChatConversationAdapter.ViewHolder>() {
+
+    companion object {
+        val TAG = "ChatConversationAdapter";
+    }
 
     class ViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
         val avatarText: TextView = itemView.findViewById(R.id.avatar_text)
@@ -129,39 +136,45 @@ class ChatConversationAdapter(
 
 
     private fun formatDate(date: Date): String {
-        val calendar = Calendar.getInstance()
-        val today = calendar.time
+        return safeRun(TAG, context,
+            defaultValue = "Date not available"
+        ) {
+            val calendar = Calendar.getInstance()
+            val today = calendar.time
 
-        calendar.time = date
-        val messageDate = calendar.time
+            calendar.time = date
+            val messageDate = calendar.time
 
-        val dateFormatToday = SimpleDateFormat("yyyyMMdd", Locale.getDefault())
-        val todayStr = dateFormatToday.format(today)
-        val messageStr = dateFormatToday.format(messageDate)
+            val dateFormatToday = SimpleDateFormat("yyyyMMdd", Locale.getDefault())
+            val todayStr = dateFormatToday.format(today)
+            val messageStr = dateFormatToday.format(messageDate)
 
-        return when {
-            todayStr == messageStr -> {
-                SimpleDateFormat("HH:mm", Locale.getDefault()).format(date)
-            }
-            isYesterday(date) -> {
-                "Ieri " + SimpleDateFormat("HH:mm", Locale.getDefault()).format(date)
-            }
-            isThisYear(date) -> {
-                SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(date)
-            }
-            else -> {
-                SimpleDateFormat("dd/MM/yy HH:mm", Locale.getDefault()).format(date)
+            when {
+                todayStr == messageStr -> {
+                    SimpleDateFormat("HH:mm", Locale.getDefault()).format(date)
+                }
+                isYesterday(date) -> {
+                    "Ieri " + SimpleDateFormat("HH:mm", Locale.getDefault()).format(date)
+                }
+                isThisYear(date) -> {
+                    SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(date)
+                }
+                else -> {
+                    SimpleDateFormat("dd/MM/yy HH:mm", Locale.getDefault()).format(date)
+                }
             }
         }
     }
 
     private fun isYesterday(date: Date): Boolean {
-        val calendar = Calendar.getInstance()
-        calendar.add(Calendar.DAY_OF_YEAR, -1)
-        val yesterday = calendar.time
+        return safeRun(TAG, context, defaultValue = false) {
+            val calendar = Calendar.getInstance()
+            calendar.add(Calendar.DAY_OF_YEAR, -1)
+            val yesterday = calendar.time
 
-        val dateFormat = SimpleDateFormat("yyyyMMdd", Locale.getDefault())
-        return dateFormat.format(yesterday) == dateFormat.format(date)
+            val dateFormat = SimpleDateFormat("yyyyMMdd", Locale.getDefault())
+            dateFormat.format(yesterday) == dateFormat.format(date)
+        }
     }
 
     private fun isThisYear(date: Date): Boolean {

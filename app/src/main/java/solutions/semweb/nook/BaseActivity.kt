@@ -7,6 +7,9 @@ import androidx.appcompat.app.AppCompatActivity
 
 open class BaseActivity : AppCompatActivity() {
 
+    /** For screens that show a secret: no screenshots, even if the settings allow them */
+    protected open val isAlwaysSecure = false
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         applyScreenshotSecurity()
@@ -25,7 +28,7 @@ open class BaseActivity : AppCompatActivity() {
                 Build.FINGERPRINT.contains("google")
 
         if (!isLineageOS23) {
-            if (!prefs.allowScreenshots) {
+            if (!prefs.allowScreenshots || isAlwaysSecure) {
                 window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
                 LogUtils.d(this,"BASE_ACTIVITY", "✅ FLAG_SECURE applied")
             } else {

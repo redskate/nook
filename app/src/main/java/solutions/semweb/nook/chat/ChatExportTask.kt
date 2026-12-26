@@ -13,6 +13,7 @@ import solutions.semweb.nook.Constants
 import solutions.semweb.nook.LogUtils
 import solutions.semweb.nook.MainActivity
 import solutions.semweb.nook.R
+import solutions.semweb.nook.safeRun
 import java.io.BufferedOutputStream
 import java.io.File
 import java.io.FileInputStream
@@ -44,10 +45,17 @@ class ChatExportTask(
     private val onExportComplete: (Boolean, String?) -> Unit
 ) {
 
+    companion object {
+        private const val TAG = "ChatExportTask"
+    }
+
     fun execute() {
         Thread {
-            try {
-                LogUtils.d(context, "ExportChatTask", "🔧 Start exporting chat for: $phoneNumber")
+            safeRun(TAG, context, onError = { e ->
+                MainActivity.showToast("${context.getString(R.string.export_failed)}: ${e.localizedMessage}")
+                onExportComplete(false, e.localizedMessage)
+            }) {
+                LogUtils.d(context, TAG, "🔧 Start exporting chat for: $phoneNumber")
 
                 val chatManager = ChatManager(context)
                 val messages = chatManager.getAllMessagesForConversation(phoneNumber)
@@ -55,46 +63,45 @@ class ChatExportTask(
                 if (messages.isEmpty()) {
                     MainActivity.showToast(context.getString(R.string.export_no_messages))
                     onExportComplete(false, null)
-                    return@Thread
+                    return@safeRun
                 }
 
                 val tempDir = createTempDirectory()
-                if (tempDir == null) {
-                    MainActivity.showToast(context.getString(R.string.chatesport_errorfolder))
-                    onExportComplete(false, null)
-                    return@Thread
-                }
+                    ?: run {
+                        MainActivity.showToast(context.getString(R.string.chatesport_errorfolder))
+                        onExportComplete(false, null)
+                        return@safeRun
+                    }
 
                 val jsonFile = createJsonFile(tempDir, messages)
                 val htmlFile = createHtmlFile(tempDir, messages, context)
 
                 if (jsonFile == null || htmlFile == null) {
-                    MainActivity.showToast(context.getString(R.string.chatexport_nofilescreated)) //"Errore: impossibile creare files")
+                    MainActivity.showToast(context.getString(R.string.chatexport_nofilescreated))
                     onExportComplete(false, null)
-                    return@Thread
+                    return@safeRun
                 }
 
                 val baseName = getSafeFileName(contactName, phoneNumber)
                 val timestamp = SimpleDateFormat("yyyyMMdd-HHmmss", Locale.getDefault()).format(Date())
-                val should_encrypt = (password != null && password.length >= 16)
-                // zip folder
-                val zipFileName = if (should_encrypt) {
-                    "${baseName}_${timestamp}" // pure for nook crypt
+                val shouldEncrypt = (password != null && password.length >= 16)
+
+                val zipFileName = if (shouldEncrypt) {
+                    "${baseName}_${timestamp}"
                 } else {
-                    "${baseName}_${timestamp}.nook.zip" // plain not crypted
+                    "${baseName}_${timestamp}.nook.zip"
                 }
 
                 val zipFile = createZipFile(tempDir, zipFileName)
-                if (zipFile == null) {
-                    MainActivity.showToast(context.getString(R.string.chatexport_nozipscreated))
-                    onExportComplete(false, null)
-                    return@Thread
-                }
+                    ?: run {
+                        MainActivity.showToast(context.getString(R.string.chatexport_nozipscreated))
+                        onExportComplete(false, null)
+                        return@safeRun
+                    }
 
-                // If pw set, encrypt the zip and name it .nook
-                val finalFile = if (should_encrypt) {
+                val finalFile = if (shouldEncrypt) {
                     val encryptedFileName = "${baseName}_${timestamp}.nook"
-                    encryptFile(zipFile, encryptedFileName, password)
+                    encryptFile(zipFile, encryptedFileName, password!!)
                 } else {
                     zipFile
                 }
@@ -102,29 +109,19 @@ class ChatExportTask(
                 deleteDirectory(tempDir)
 
                 if (finalFile != null && finalFile.exists()) {
-                    LogUtils.d(context, "ExportChatTask", "✅ Chat exporting completed with success: ${finalFile.absolutePath}")
-
-                    // Opzionale: condividi il file
+                    LogUtils.d(context, TAG, "✅ Chat exporting completed with success: ${finalFile.absolutePath}")
                     shareExportedFile(finalFile)
-
                     onExportComplete(true, finalFile.absolutePath)
                 } else {
-
                     MainActivity.showToast(context.getString(R.string.file_not_found))
                     onExportComplete(false, null)
                 }
-
-            } catch (e: Exception) {
-                LogUtils.e(context, "ExportChatTask", "❌ Error during exporting chat", e)
-                MainActivity.showToast("${context.getString(R.string.export_failed)}: ${e.localizedMessage}")
-                onExportComplete(false, e.localizedMessage)
             }
         }.start()
     }
 
-
     private fun createTempDirectory(): File? {
-        return try {
+        return safeRun(TAG, context, defaultValue = null) {
             val tempDir = File(context.cacheDir, "export_${System.currentTimeMillis()}")
             if (tempDir.exists()) {
                 tempDir.deleteRecursively()
@@ -134,15 +131,11 @@ class ChatExportTask(
             } else {
                 null
             }
-        } catch (e: Exception) {
-            LogUtils.e(context, "ExportChatTask", "❌ Error on creation of tmp folder", e)
-            null
         }
     }
 
-
     private fun createJsonFile(directory: File, messages: List<ChatMessage>): File? {
-        return try {
+        return safeRun(TAG, context, defaultValue = null) {
             val exportData = ChatExportData(
                 myName = myName,
                 phoneNumber = phoneNumber,
@@ -163,17 +156,12 @@ class ChatExportTask(
             }
 
             file
-        } catch (e: Exception) {
-            LogUtils.e(context, "ExportChatTask", "❌ Error while creation of JSON file", e)
-            null
         }
     }
 
-
     private fun createHtmlFile(directory: File, messages: List<ChatMessage>, context: Context): File? {
-        return try {
-            LogUtils.d(context, "ExportChatTask", "📄 HTML file creation")
-
+        return safeRun(TAG, context, defaultValue = null) {
+            LogUtils.d(context, TAG, "📄 HTML file creation")
             val htmlContent = buildHtmlContent(messages, context)
             val file = File(directory, "chat.html")
 
@@ -182,23 +170,17 @@ class ChatExportTask(
             }
 
             file
-        } catch (e: Exception) {
-            LogUtils.e(context, "ExportChatTask", "❌ Error while HTML creation", e)
-            null
         }
     }
 
-
-
     private fun buildHtmlContent(messages: List<ChatMessage>, context: Context): String {
         val sb = StringBuilder()
-        val arrow_out = "▶"
-        val arrow_in = "◀"
+        val arrowOut = "▶"
+        val arrowIn = "◀"
         val nookchatexport = context.getString(R.string.chatexport_html_title)
 
-        // Ottieni il formatter per data e ora in base alla locale corrente
-        val dateFormat = DateFormat.getDateFormat(context)  // Formato data
-        val timeFormat = DateFormat.getTimeFormat(context)  // Formato ora
+        val dateFormat = DateFormat.getDateFormat(context)
+        val timeFormat = DateFormat.getTimeFormat(context)
 
         sb.append("""
     <!DOCTYPE html>
@@ -270,21 +252,19 @@ class ChatExportTask(
     <body>
         <div class="header">
             <h1 style="margin: 0 0 10px 0;">$nookchatexport</h1>
-            <p><strong>${context.getString(R.string.appowner)} APP:</strong> $myName ${arrow_out}</p>
-            <p><strong>${context.getString(R.string.interlocutor)}:</strong> $contactName ${arrow_in}</p>
+            <p><strong>${context.getString(R.string.appowner)} APP:</strong> $myName ${arrowOut}</p>
+            <p><strong>${context.getString(R.string.interlocutor)}:</strong> $contactName ${arrowIn}</p>
             <p><strong>${context.getString(R.string.date_of_esport)}:</strong><br> ${formatDateTime(dateFormat, timeFormat, Date())}</p>
             <p><strong>${context.getString(R.string.number_or_messages)}:</strong> ${messages.size}</p>
         </div>
         
         <div class="warning">
-            ⚠️ <strong>${context.getString(R.string.export_security_warning)} 
-            
+            ⚠️ <strong>${context.getString(R.string.export_security_warning)}</strong>
         </div>
         
         <div id="messages">
 """.trimIndent())
 
-        // Order messages using timestamp
         val sortedMessages = messages.sortedBy { it.timestamp }
 
         sortedMessages.forEach { message ->
@@ -296,13 +276,13 @@ class ChatExportTask(
             }
 
             val icon = when {
-                message.isOutgoing -> arrow_out
+                message.isOutgoing -> arrowOut
                 message.isYMessage -> "🟢"
                 !message.isDecoded -> "⚠️"
-                else -> arrow_in
+                else -> arrowIn
             }
 
-            val typeBadge =  " <span style='background:#FFC107;color:white;padding:2px 6px;border-radius:3px;font-size:0.8em;'>Plain</span>"
+            val typeBadge = " <span style='background:#FFC107;color:white;padding:2px 6px;border-radius:3px;font-size:0.8em;'>Plain</span>"
 
             sb.append("""
             <div class="$messageClass">
@@ -328,7 +308,6 @@ class ChatExportTask(
         return sb.toString()
     }
 
-
     private fun formatDateTime(dateFormat: java.text.DateFormat, timeFormat: java.text.DateFormat, date: Date): String {
         return "${dateFormat.format(date)} ${timeFormat.format(date)}"
     }
@@ -343,11 +322,9 @@ class ChatExportTask(
             .replace("\n", "<br>")
     }
 
-
     private fun createZipFile(sourceDir: File, zipFileName: String): File? {
-        return try {
-            val downloadsDir = getDownloadsDirectory()
-            if (downloadsDir == null) return null
+        return safeRun(TAG, context, defaultValue = null) {
+            val downloadsDir = getDownloadsDirectory() ?: return@safeRun null
 
             val zipFile = File(downloadsDir, zipFileName)
 
@@ -369,26 +346,20 @@ class ChatExportTask(
             }
 
             zipFile
-        } catch (e: Exception) {
-            LogUtils.e(context, "ExportChatTask", "❌ Error ZIP creation", e)
-            null
         }
     }
 
     private fun encryptFile(inputFile: File, outputFileName: String, password: String): File? {
-        return try {
-            val downloadsDir = getDownloadsDirectory()
-            if (downloadsDir == null) return null
+        return safeRun(TAG, context, defaultValue = null) {
+            val downloadsDir = getDownloadsDirectory() ?: return@safeRun null
 
             val outputFile = File(downloadsDir, outputFileName)
 
-            // Generate key from password
             val keySpec = SecretKeySpec(
                 MessageDigest.getInstance("SHA-256").digest(password.toByteArray(StandardCharsets.UTF_8)),
                 "AES"
             )
 
-            // Encrypt with AES-256 CBC
             val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
             val iv = ByteArray(16)
             SecureRandom().nextBytes(iv)
@@ -396,10 +367,8 @@ class ChatExportTask(
             cipher.init(Cipher.ENCRYPT_MODE, keySpec, IvParameterSpec(iv))
 
             FileOutputStream(outputFile).use { fos ->
-                // Scrivi IV all'inizio del file
                 fos.write(iv)
 
-                // Write encrypted data
                 CipherOutputStream(fos, cipher).use { cos ->
                     FileInputStream(inputFile).use { fis ->
                         fis.copyTo(cos)
@@ -407,27 +376,18 @@ class ChatExportTask(
                 }
             }
 
-            // Delete original ZIP file
             inputFile.delete()
-
             outputFile
-        } catch (e: Exception) {
-            LogUtils.e(context, "ExportChatTask", "❌ Error while encrypting file", e)
-            null
         }
     }
 
-
     private fun getDownloadsDirectory(): File? {
-        return try {
+        return safeRun(TAG, context, defaultValue = null) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS)
             } else {
                 Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
             }
-        } catch (e: Exception) {
-            LogUtils.e(context, "ExportChatTask", "❌ Error getting Downloads folder", e)
-            null
         }
     }
 
@@ -444,11 +404,13 @@ class ChatExportTask(
     }
 
     private fun deleteDirectory(dir: File): Boolean {
-        return dir.deleteRecursively()
+        return safeRun(TAG, context, defaultValue = false) {
+            dir.deleteRecursively()
+        }
     }
 
     private fun shareExportedFile(file: File) {
-        try {
+        safeRun(TAG, context) {
             val fileUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 FileProvider.getUriForFile(
                     context,
@@ -471,18 +433,13 @@ class ChatExportTask(
             }
 
             context.startActivity(Intent.createChooser(shareIntent, context.getString(R.string.share_exported_chatfile)))
-
-        } catch (e: Exception) {
-            LogUtils.e(context, "ExportChatTask", "❌ Error sharing chat", e)
         }
     }
-
-
-
 }
 
 /**
  * JSON export data class
+ *
  */
 data class ChatExportData(
     val myName: String,

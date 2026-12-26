@@ -10,6 +10,8 @@ import solutions.semweb.nook.LogUtils
 import solutions.semweb.nook.PhoneUtils
 import solutions.semweb.nook.TrustedContact
 import solutions.semweb.nook.crypto.AppCryptoManager
+import solutions.semweb.nook.crypto.EncryptionVerifier
+import solutions.semweb.nook.safeRun
 import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Collections.emptyList
@@ -26,23 +28,29 @@ import java.util.Locale
 
 class DatabaseManager private constructor(context: Context) {
     val database: AppDatabase
-
-    init {
-        database = AppDatabase.getDatabase(context)
-        LogUtils.d(null,"DatabaseManager", "🔐 DatabaseManager initialized SINCRONOUS")
-    }
+    private val appContext: Context = context.applicationContext
 
     companion object {
+        const val TAG = "DatabaseManager"
+
         @Volatile
         private var INSTANCE: DatabaseManager? = null
         private var TESTPHONENUMBER = "+391112223344"
         fun getInstance(context: Context): DatabaseManager {
             return INSTANCE ?: synchronized(this) {
-                val instance = DatabaseManager(context)
-                INSTANCE = instance
-                instance
+                INSTANCE ?: run {
+                    // The key first, also if an SMS or a service is the first to come here:
+                    // the name of the database depends on it
+                    AppCryptoManager.initializeSync(context.applicationContext)
+                    DatabaseManager(context).also { INSTANCE = it }
+                }
             }
         }
+    }
+
+    init {
+        database = AppDatabase.getDatabase(appContext)
+        LogUtils.d(null, TAG, "🔐 DatabaseManager initialized SINCRONOUS")
     }
 
     // =============================================
@@ -51,27 +59,26 @@ class DatabaseManager private constructor(context: Context) {
 
     // In DatabaseManager.kt
     fun getTrustedContacts(context: Context): List<TrustedContact> {
-        return try {
+        return safeRun(TAG, context, defaultValue = emptyList()) {
             val entities = database.trustedContactDao().getAllSync()
-            LogUtils.d(null,"DatabaseManager", "✅ Got ${entities.size} trusted contacts from DB")
+            LogUtils.d(null, TAG, "✅ Got ${entities.size} trusted contacts from DB")
 
             val validContacts = mutableListOf<TrustedContact>()
             val corruptedContacts = mutableListOf<TrustedContactEntity>()
 
             entities.forEach { entity ->
-                try {
+                safeRun(TAG, context, onError = { e ->
+                    LogUtils.e(TAG, "❌ Corrupted contact found: ${entity.contactId}", e)
+                    corruptedContacts.add(entity)
+                }) {
                     val contact = entity.toDomain(context)
                     validContacts.add(contact)
-                } catch (e: Exception) {
-                    LogUtils.e("DatabaseManager",
-                        "❌ Corrupted contact found: ${entity.contactId}", e)
-                    corruptedContacts.add(entity)
                 }
             }
 
             // Optionally delete corrupted contacts
             if (corruptedContacts.isNotEmpty()) {
-                LogUtils.w(context,"DatabaseManager",
+                LogUtils.w(context, TAG,
                     "⚠️ Found ${corruptedContacts.size} corrupted contacts. Deleting...")
                 corruptedContacts.forEach { entity ->
                     database.trustedContactDao().delete(entity)
@@ -79,28 +86,21 @@ class DatabaseManager private constructor(context: Context) {
             }
 
             validContacts
-        } catch (e: Exception) {
-            LogUtils.e("DatabaseManager", "❌ Error reading trusted contacts", e)
-            emptyList()
-        }
+        } ?: emptyList()
     }
 
     fun saveTrustedContact(contact: TrustedContact, context: Context) {
-        try {
+        safeRun(TAG, context) {
             val entity = TrustedContactEntity.fromDomain(contact, context)
             database.trustedContactDao().insert(entity)
-            LogUtils.d(null,"DatabaseManager", "✅ Saved contact: ${contact.displayName}")
-        } catch (e: Exception) {
-            LogUtils.e("DatabaseManager", "❌ Error saving contact", e)
+            LogUtils.d(null, TAG, "✅ Saved contact: ${contact.displayName}")
         }
     }
 
     fun removeTrustedContact(contactId: String) {
-        try {
+        safeRun(TAG, appContext) {
             database.trustedContactDao().deleteById(contactId)
-            LogUtils.d(null,"DatabaseManager", "✅ Removed contact: $contactId")
-        } catch (e: Exception) {
-            LogUtils.e("DatabaseManager", "❌ Error removing contact", e)
+            LogUtils.d(null, TAG, "✅ Removed contact: $contactId")
         }
     }
 
@@ -109,32 +109,29 @@ class DatabaseManager private constructor(context: Context) {
     // =============================================
 
     fun getChatConversations(context: Context): List<ChatConversation> {
-        return try {
+        return safeRun(TAG, context, defaultValue = emptyList()) {
             val entities = database.chatConversationDao().getAll()
-            LogUtils.d(null,"DatabaseManager", "✅ Got ${entities.size} conversations")
+            LogUtils.d(null, TAG, "✅ Got ${entities.size} conversations")
 
             val conversations = mutableListOf<ChatConversation>()
 
             entities.forEach { entity ->
-                try {
+                safeRun(TAG, context, onError = { e ->
+                    LogUtils.e(TAG, "❌ Errore loading conversation ${entity.id}", e)
+                    handleConversationError(entity, context, conversations)
+                }) {
                     val conversation = entity.toDomain(context)
                     // Controlla se è una chat di test
                     if (isTestConversation(conversation.phoneNumber)) {
-                        LogUtils.d(null,"DatabaseManager", "🚫 Excluded test chat: ${conversation.phoneNumber}")
+                        LogUtils.d(null, TAG, "🚫 Excluded test chat: ${conversation.phoneNumber}")
                         return@forEach
                     }
                     conversations.add(conversation)
-
-                } catch (e: Exception) {
-                    LogUtils.e("DatabaseManager", "❌ Errore loading conversation ${entity.id}", e)
-                    handleConversationError(entity, context, conversations)
+                    repairPlaintextPassword(entity, context)
                 }
             }
             conversations
-        } catch (e: Exception) {
-            LogUtils.e("DatabaseManager", "❌ Error reading conversations", e)
-            emptyList()
-        }
+        } ?: emptyList()
     }
 
     private fun isTestConversation(phoneNumber: String): Boolean {
@@ -153,64 +150,55 @@ class DatabaseManager private constructor(context: Context) {
         context: Context,
         conversations: MutableList<ChatConversation>
     ) {
-        try {
+        safeRun(TAG, context) {
             val conversation = entity.toDomain(context)
 
             // Apply the same filter even on error:
             if (!isTestConversation(conversation.phoneNumber)) {
                 conversations.add(conversation)
             }
-        } catch (e2: Exception) {
-            LogUtils.e("DatabaseManager", "❌ Error chat ${entity.id}", e2)
         }
     }
 
     private fun getMessagesForConversationById(conversationId: Long, context: Context): List<ChatMessage> {
-        return try {
+        return safeRun(TAG, context, defaultValue = emptyList()) {
             val entities = database.chatMessageDao().getByConversation(conversationId)
             entities.map { entity ->
-                try {
+                safeRun(TAG, context, defaultValue = ChatMessage(
+                    id = entity.id,
+                    text = "[DECRYPTION ERROR]",
+                    sender = "unknown",
+                    timestamp = entity.timestamp,
+                    isDecoded = false,
+                    isOutgoing = entity.isOutgoing,
+                    isSent = entity.isSent,
+                    isYMessage = entity.isYMessage,
+                ), onError = { e ->
+                    LogUtils.e(TAG, "❌ Error decrypting message ${entity.id}", e)
+                }) {
                     entity.toDomain(context)
-                } catch (e: Exception) {
-                    LogUtils.e("DatabaseManager", "❌ Error decrypting message ${entity.id}", e)
-                    ChatMessage(
-                        id = entity.id,
-                        text = "[DECRYPTION ERROR]",
-                        sender = "unknown",
-                        timestamp = entity.timestamp,
-                        isDecoded = false,
-                        isOutgoing = entity.isOutgoing,
-                        isSent = entity.isSent,
-                        isYMessage = entity.isYMessage
-                    )
                 }
             }
-        } catch (e: Exception) {
-            LogUtils.e("DatabaseManager", "❌ Errore reading messages for conversation $conversationId", e)
-            emptyList()
-        }
+        } ?: emptyList()
     }
 
     // Gets conversation object (without messages)
     fun getChatConversation(phoneNumber: String, context: Context): ChatConversation? {
-        return try {
+        return safeRun(TAG, context, defaultValue=null) {
             val phoneHash = AppCryptoManager.encrypt64Key(phoneNumber)
             val entity = database.chatConversationDao().findByPhoneHash(phoneHash)
 
             entity?.toDomain(context)
-        } catch (e: Exception) {
-            LogUtils.e("DatabaseManager", "❌ Errore reading conversation for: $phoneNumber", e)
-            null
         }
     }
 
     fun saveChatConversation(conversation: ChatConversation, context: Context) {
-        try {
+        safeRun(TAG, context) {
             // Prima verifica se esiste già una conversazione
             val existingConversation = findConversationByPhoneNumber(conversation.phoneNumber, context)
 
             if (existingConversation != null) {
-                LogUtils.d(null,"DatabaseManager", "📝 Conversation already exists, just update...")
+                LogUtils.d(null, TAG, "📝 Conversation already exists, just update...")
 
                 // Create an updated version - PRESERVE encodingPassword if not provided
                 val updatedConversation = existingConversation.copy(
@@ -228,55 +216,40 @@ class DatabaseManager private constructor(context: Context) {
 
                 updateChatConversation(updatedConversation, context)
             } else {
-                LogUtils.d(null,"DatabaseManager", "➕ New Conversation, insert...")
+                LogUtils.d(null, TAG, "➕ New Conversation, insert...")
                 val entity = ChatConversationEntity.fromDomain(conversation, context)
                 database.chatConversationDao().insert(entity)
-                LogUtils.d(null,"DatabaseManager", "✅ New Conversation saved")
-            }
-
-        } catch (e: Exception) {
-            LogUtils.e("DatabaseManager", "❌ Error saving conversation", e)
-            // On constraint error, try update
-            if (e.message?.contains("UNIQUE constraint failed") == true) {
-                try {
-                    LogUtils.d(null,"DatabaseManager", "🔄 Recovery Try: conversation already exists, update it")
-                    updateChatConversation(conversation, context)
-                } catch (e2: Exception) {
-                    LogUtils.e("DatabaseManager", "❌ Recovery failed", e2)
-                }
+                LogUtils.d(null, TAG, "✅ New Conversation saved")
             }
         }
     }
 
     fun updateChatConversation(conversation: ChatConversation, context: Context) {
-        try {
+        safeRun(TAG, context) {
             val entity = ChatConversationEntity.fromDomain(conversation, context)
 
             // EXTENDED DEBUG
-            LogUtils.d(null,"DatabaseManager", "🔄 DEBUG updateChatConversation:")
-            LogUtils.d(null,"DatabaseManager", "  Input conversation encryptionScheme: '${conversation.encryptionScheme}'")
-            LogUtils.d(null,"DatabaseManager", "  Entity encryptionScheme: '${entity.encryptionScheme}'")
-            LogUtils.d(null,"DatabaseManager", "  Entity ID: ${entity.id}")
-            LogUtils.d(null,"DatabaseManager", "  Entity phoneHash: ${entity.phoneHash}")
+            LogUtils.d(null, TAG, "🔄 DEBUG updateChatConversation:")
+            LogUtils.d(null, TAG, "  Input conversation encryptionScheme: '${conversation.encryptionScheme}'")
+            LogUtils.d(null, TAG, "  Entity encryptionScheme: '${entity.encryptionScheme}'")
+            LogUtils.d(null, TAG, "  Entity ID: ${entity.id}")
+            LogUtils.d(null, TAG, "  Entity phoneHash: ${entity.phoneHash}")
 
             // First read existing entity for comparison
             val existingEntity = database.chatConversationDao().findByPhoneHash(entity.phoneHash)
             if (existingEntity != null) {
-                LogUtils.d(null,"DatabaseManager", "  Existing entity encryptionScheme: '${existingEntity.encryptionScheme}'")
-                LogUtils.d(null,"DatabaseManager", "  Existing entity ID: ${existingEntity.id}")
+                LogUtils.d(null, TAG, "  Existing entity encryptionScheme: '${existingEntity.encryptionScheme}'")
+                LogUtils.d(null, TAG, "  Existing entity ID: ${existingEntity.id}")
             }
 
             database.chatConversationDao().update(entity)
-            LogUtils.d(null,"DatabaseManager", "✅ Updated conversation: ${conversation.phoneNumber}")
+            LogUtils.d(null, TAG, "✅ Updated conversation: ${conversation.phoneNumber}")
 
             // Verify after update
             val afterEntity = database.chatConversationDao().findByPhoneHash(entity.phoneHash)
             if (afterEntity != null) {
-                LogUtils.d(null,"DatabaseManager", "  After update entity encryptionScheme: '${afterEntity.encryptionScheme}'")
+                LogUtils.d(null, TAG, "  After update entity encryptionScheme: '${afterEntity.encryptionScheme}'")
             }
-
-        } catch (e: Exception) {
-            LogUtils.e("DatabaseManager", "❌ Error updating conversation", e)
         }
     }
 
@@ -285,8 +258,8 @@ class DatabaseManager private constructor(context: Context) {
      * Update encryption scheme for an existing conversation
      */
     fun updateChatEncryptionScheme(phoneNumber: String, encryptionScheme: String, context: Context): Boolean {
-        return try {
-            LogUtils.d(null,"DatabaseManager", "💾 Update encryptionScheme for: $phoneNumber -> $encryptionScheme")
+        return safeRun(TAG, context, defaultValue = false) {
+            LogUtils.d(null, TAG, "💾 Update encryptionScheme for: $phoneNumber -> $encryptionScheme")
 
             val phoneHash = AppCryptoManager.encrypt64Key(phoneNumber)
 
@@ -296,17 +269,46 @@ class DatabaseManager private constructor(context: Context) {
                 updatedAt = System.currentTimeMillis()
             )
 
-            LogUtils.d(context,"DatabaseManager", "✅ encryptionScheme updated for: $phoneNumber")
+            LogUtils.d(context, TAG, "✅ encryptionScheme updated for: $phoneNumber")
             true
-        } catch (e: Exception) {
-            LogUtils.e("DatabaseManager", "❌ Error updating encryptionScheme", e)
-            false
+        } ?: false
+    }
+
+    /**
+     * Encrypts the encoding password for the database. Throws instead of storing plain text.
+     */
+    private fun encryptEncodingPassword(password: String, context: Context, conversationId: Long): String {
+        if (password.isEmpty()) return ""
+        val encrypted = EncryptionVerifier.encryptAndVerify(
+            plainText = password,
+            fieldName = "encodingPassword",
+            entityType = "ChatConversation",
+            context = context,
+            conversationId = conversationId
+        )
+        check(AppCryptoManager.isCiphertext(encrypted)) { "Encoding password could not be encrypted" }
+        return encrypted
+    }
+
+    /**
+     * Repairs rows written by versions that stored the encoding password as plain text
+     */
+    private fun repairPlaintextPassword(entity: ChatConversationEntity, context: Context) {
+        val stored = entity.encodingPassword
+        val hash = entity.phoneHash
+        if (stored.isEmpty() || hash.isNullOrEmpty() || AppCryptoManager.isCiphertext(stored)) return
+
+        safeRun(TAG, context) {
+            val encrypted = encryptEncodingPassword(stored, context, entity.id)
+            database.chatConversationDao()
+                .updateEncodingAndPassword(hash, entity.encoding, encrypted, entity.updatedAt)
+            LogUtils.d(context, TAG, "🔧 Encoding password encrypted for conversation ${entity.id}")
         }
     }
 
     fun updateEncodingAndPassword(phoneNumber: String, encoding: String, encodingPassword: String, context: Context): Boolean {
-        return try {
-            LogUtils.d(context, "DatabaseManager",
+        return safeRun(TAG, context, defaultValue = false) {
+            LogUtils.d(context, TAG,
                 "💾 Update encoding for: $phoneNumber -> $encoding")
 
             val phoneHash = AppCryptoManager.encrypt64Key(phoneNumber)
@@ -316,14 +318,13 @@ class DatabaseManager private constructor(context: Context) {
             val updatedAt = System.currentTimeMillis()
 
             val existingByHash = dao.findByPhoneHash(phoneHash)
-            LogUtils.d(context, "DatabaseManager",
+            LogUtils.d(context, TAG,
                 "🔍 Exists per hash? ${existingByHash != null}")
 
             if (existingByHash != null) {
-                // IMPORTANT FIX: Don't encrypt here - the entity will encrypt it in fromDomain
-                // Just pass the plaintext password, the entity encryption will handle it
+                // dao.update() writes the entity AS IS: the password must be encrypted here
                 existingByHash.encoding = encoding
-                existingByHash.encodingPassword = encodingPassword // Store plaintext temporarily
+                existingByHash.encodingPassword = encryptEncodingPassword(encodingPassword, context, existingByHash.id)
                 existingByHash.updatedAt = updatedAt
 
                 // Update the entity (this will trigger encryption via fromDomain in update method)
@@ -331,21 +332,21 @@ class DatabaseManager private constructor(context: Context) {
 
                 // Verify update
                 val afterUpdate = dao.findByPhoneHash(phoneHash)
-                LogUtils.d(context, "DatabaseManager",
+                LogUtils.d(context, TAG,
                     "✅ After UPDATE - Encoding: ${afterUpdate?.encoding}, " +
                             "Password: ${if (afterUpdate?.encodingPassword.isNullOrEmpty()) "EMPTY" else "EXISTING"}")
-                return true
+                return@safeRun true
             }
 
             // Try with phone_number
             val existingByPhone = dao.findByPhoneNumber(encryptedPhone)
-            LogUtils.d(context, "DatabaseManager",
+            LogUtils.d(context, TAG,
                 "🔍 Exists per phone? ${existingByPhone != null}")
 
             if (existingByPhone != null) {
                 // Update "manually" entity:
                 existingByPhone.encoding = encoding
-                existingByPhone.encodingPassword = encodingPassword // Store plaintext temporarily
+                existingByPhone.encodingPassword = encryptEncodingPassword(encodingPassword, context, existingByPhone.id)
                 existingByPhone.updatedAt = updatedAt
 
                 // phone_hash missing?, add it
@@ -354,13 +355,13 @@ class DatabaseManager private constructor(context: Context) {
                 }
 
                 dao.update(existingByPhone)
-                LogUtils.d(context, "DatabaseManager",
+                LogUtils.d(context, TAG,
                     "✅ Update via entity. Encoding: ${existingByPhone.encoding}")
-                return true
+                return@safeRun true
             }
 
             // Create a new conversation if it does not exist
-            LogUtils.d(context, "DatabaseManager",
+            LogUtils.d(context, TAG,
                 "➕ No conversation found. Create a new one")
 
             val contactName = "" // get from system if possible
@@ -383,14 +384,10 @@ class DatabaseManager private constructor(context: Context) {
             // Use saveChatConversation which handles encryption properly
             saveChatConversation(newConversation, context)
 
-            LogUtils.d(context, "DatabaseManager",
+            LogUtils.d(context, TAG,
                 "✅ New conversation created")
-            return true
-
-        } catch (e: Exception) {
-            LogUtils.e("DatabaseManager", "❌ Error updating encoding", e)
-            false
-        }
+            true
+        } ?: false
     }
 
 
@@ -403,31 +400,29 @@ class DatabaseManager private constructor(context: Context) {
 
 
     fun addMessageInDB(message: ChatMessage, conversationId: Long, context: Context) {
-        try {
+        safeRun(TAG, context) {
             val entity = ChatMessageEntity.fromDomain(message, conversationId, context)
             database.chatMessageDao().insert(entity)
-            LogUtils.d(null,"DatabaseManager", "✅ Message added: ${message.id}")
-        } catch (e: Exception) {
-            LogUtils.e("DatabaseManager", "❌ Error adding message", e)
+            LogUtils.d(null, TAG, "✅ Message added: ${message.id}")
         }
     }
 
     fun addMessageByPhoneNumber(message: ChatMessage, phoneNumber: String, context: Context): Boolean {
-        return try {
-            LogUtils.d(null,"DatabaseManager", "📨 addMessageByPhoneNumber for: $phoneNumber")
+        return safeRun(TAG, context, defaultValue = false) {
+            LogUtils.d(null, TAG, "📨 addMessageByPhoneNumber for: $phoneNumber")
 
             // Use deterministic hash to find conversation
             val phoneHash = AppCryptoManager.encrypt64Key(phoneNumber)
             val conversation = database.chatConversationDao().findByPhoneHash(phoneHash)
 
             if (conversation != null) {
-                LogUtils.d(null,"DatabaseManager", "✅ Conversation found, ID: ${conversation.id}")
+                LogUtils.d(null, TAG, "✅ Conversation found, ID: ${conversation.id}")
                 addMessageInDB(message, conversation.id, context)
-                true
+                return@safeRun true
             } else {
-                LogUtils.e("DatabaseManager", "❌ Conversation not found for number: $phoneNumber")
+                LogUtils.e(TAG, "❌ Conversation not found for number: $phoneNumber")
 
-                LogUtils.d(null,"DatabaseManager", "📝 Created a new conversation for: $phoneNumber")
+                LogUtils.d(null, TAG, "📝 Created a new conversation for: $phoneNumber")
                 val newConversation = ChatConversation(
                     phoneNumber = phoneNumber,
                     contactName = phoneNumber,
@@ -446,16 +441,13 @@ class DatabaseManager private constructor(context: Context) {
 
                 if (newConv != null) {
                     addMessageInDB(message, newConv.id, context)
-                    true
+                    return@safeRun true
                 } else {
-                    LogUtils.e("DatabaseManager", "❌ Conversation still notfound even after creation!")
-                    false
+                    LogUtils.e(TAG, "❌ Conversation still notfound even after creation!")
+                    return@safeRun false
                 }
             }
-        } catch (e: Exception) {
-            LogUtils.e("DatabaseManager", "❌ Error adding message for number", e)
-            false
-        }
+        } ?: false
     }
 
     // =============================================
@@ -463,34 +455,26 @@ class DatabaseManager private constructor(context: Context) {
     // =============================================
 
     fun getSetting(key: String, defaultValue: String, context: Context): String {
-        return try {
+        return safeRun(TAG, context, defaultValue = defaultValue) {
             val encryptedKey = AppCryptoManager.encrypt64Key(key)
             val entity = database.appSettingDao().get(encryptedKey)
             entity?.getDecryptedValue(context) ?: defaultValue
-        } catch (e: Exception) {
-            LogUtils.e("DatabaseManager", "❌ Error reading setting", e)
-            defaultValue
-        }
+        } ?: defaultValue
     }
 
     fun getBooleanSetting(key: String, defaultValue: Boolean, context: Context): Boolean {
-        return try {
+        return safeRun(TAG, context, defaultValue = defaultValue) {
             val encryptedKey = AppCryptoManager.encrypt64Key(key)
             val entity = database.appSettingDao().get(encryptedKey)
             entity?.getValueAsBoolean(context) ?: defaultValue
-        } catch (e: Exception) {
-            LogUtils.e("DatabaseManager", "❌ Error reading boolean setting", e)
-            defaultValue
-        }
+        } ?: defaultValue
     }
 
     fun saveSetting(key: String, value: String, valueType: String = "string", context: Context) {
-        try {
+        safeRun(TAG, context) {
             val entity = AppSettingEntity.create(key, value, valueType, context)
             database.appSettingDao().insertOrUpdate(entity)
-            LogUtils.d(null,"DatabaseManager", "✅ Setting saved: $key")
-        } catch (e: Exception) {
-            LogUtils.e("DatabaseManager", "❌ Error saving setting setting", e)
+            LogUtils.d(null, TAG, "✅ Setting saved: $key")
         }
     }
 
@@ -516,7 +500,7 @@ class DatabaseManager private constructor(context: Context) {
         additionalInfo: Map<String, Any>? = null,
         context: Context
     ) {
-        try {
+        safeRun(TAG, context) {
             val entity = DecodedMessageEntity.fromDomain(
                 originalMessage = originalMessage,
                 decodedMessage = decodedMessage,
@@ -530,20 +514,15 @@ class DatabaseManager private constructor(context: Context) {
                 context = context
             )
             database.decodedMessageDao().insert(entity)
-            LogUtils.d(null,"DatabaseManager", "✅ Decoded message saved from: $sender")
-        } catch (e: Exception) {
-            LogUtils.e("DatabaseManager", "❌ Error saving decoded message", e)
+            LogUtils.d(null, TAG, "✅ Decoded message saved from: $sender")
         }
     }
 
     fun getDecodedMessages(context: Context, limit: Int = 100): List<DecodedMessageEntity.DecodedMessageDomain> {
-        return try {
+        return safeRun(TAG, context, defaultValue = emptyList()) {
             val entities = database.decodedMessageDao().getAll()
             entities.take(limit).map { entity -> entity.toDomain(context) }
-        } catch (e: Exception) {
-            LogUtils.e("DatabaseManager", "❌ Error reading decoded messages", e)
-            emptyList()
-        }
+        } ?: emptyList()
     }
 
     // =============================================
@@ -551,11 +530,9 @@ class DatabaseManager private constructor(context: Context) {
     // =============================================
 
     fun clearDatabase() {
-        try {
+        safeRun(TAG, appContext) {
             database.clearAllTables()
-            LogUtils.d(null,"DatabaseManager", "🗑️ Database cancellato")
-        } catch (e: Exception) {
-            LogUtils.e("DatabaseManager", "❌ Errore cancellazione database", e)
+            LogUtils.d(null, TAG, "🗑️ Database cancellato")
         }
     }
 
@@ -571,7 +548,7 @@ class DatabaseManager private constructor(context: Context) {
         maxRecordsToKeep: Int = 100,        // Keep only the most recent N records
         deleteAll: Boolean = false           // If true, delete everything regardless of other params
     ): Int {
-        return try {
+        return safeRun(TAG, context, defaultValue = 0) {
             LogUtils.d("DB_CLEANUP", "🧹 Starting decoded_messages cleanup...")
 
             val db = database.openHelper.writableDatabase
@@ -663,227 +640,15 @@ class DatabaseManager private constructor(context: Context) {
             LogUtils.d("DB_CLEANUP", "✅ Cleanup completed, total deleted: $totalDeleted")
 
             totalDeleted
-
-        } catch (e: Exception) {
-            LogUtils.e("DB_CLEANUP", "❌ Error during decoded_messages cleanup", e)
-            0
-        }
+        } ?: 0
     }
 
-    /**
-     * Dump decoded_messages table statistics and sample content
-     * Call this after testDatabaseOperations()
-     */
-    fun dumpDecodedMessagesTable(context: Context) {
-        try {
-            LogUtils.e("DB_DUMP", "🚨 ===== DECODED MESSAGES TABLE ANALYSIS =====")
-
-            val db = database.openHelper.writableDatabase
-
-            // Get table stats
-            db.query("SELECT COUNT(*) FROM decoded_messages").use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val totalCount = cursor.getInt(0)
-                    LogUtils.e("DB_DUMP", "📊 TOTAL RECORDS: $totalCount")
-
-                    // Get size in MB (approximate)
-                    val dbFile = File(context.filesDir, AppDatabase.getEncryptedDatabaseName(context))
-                    val dbSizeMB = dbFile.length() / (1024.0 * 1024.0)
-                    LogUtils.e("DB_DUMP", "📊 DATABASE SIZE: ${String.format("%.2f", dbSizeMB)} MB")
-                }
-            }
-
-            // Stats by success/failure
-            db.query("""
-            SELECT 
-                success,
-                COUNT(*) as count,
-                MIN(timestamp) as oldest,
-                MAX(timestamp) as newest,
-                COUNT(DISTINCT sender) as unique_senders
-            FROM decoded_messages 
-            GROUP BY success
-        """).use { cursor ->
-                LogUtils.e("DB_DUMP", "\n📈 STATS BY DECODING SUCCESS:")
-                while (cursor.moveToNext()) {
-                    val success = cursor.getInt(0) == 1
-                    val count = cursor.getInt(1)
-                    val oldest = cursor.getLong(2)
-                    val newest = cursor.getLong(3)
-                    val uniqueSenders = cursor.getInt(4)
-
-                    val status = if (success) "✅ SUCCESS" else "❌ FAILED"
-                    LogUtils.e("DB_DUMP", "  $status:")
-                    LogUtils.e("DB_DUMP", "    Count: $count")
-                    LogUtils.e("DB_DUMP", "    Unique senders: $uniqueSenders")
-                    LogUtils.e("DB_DUMP", "    Oldest: ${formatTimestamp(oldest)}")
-                    LogUtils.e("DB_DUMP", "    Newest: ${formatTimestamp(newest)}")
-                }
-            }
-
-            // Stats by message type
-            db.query("""
-            SELECT 
-                message_type,
-                COUNT(*) as count
-            FROM decoded_messages 
-            GROUP BY message_type
-            ORDER BY count DESC
-        """).use { cursor ->
-                LogUtils.e("DB_DUMP", "\n📊 STATS BY MESSAGE TYPE:")
-                while (cursor.moveToNext()) {
-                    val type = cursor.getString(0) ?: "unknown"
-                    val count = cursor.getInt(1)
-                    LogUtils.e("DB_DUMP", "  $type: $count")
-                }
-            }
-
-            // Stats by day (last 7 days)
-            val weekAgo = System.currentTimeMillis() - (7 * 24 * 60 * 60 * 1000)
-            db.query("""
-            SELECT 
-                date(timestamp/1000, 'unixepoch') as day,
-                COUNT(*) as count,
-                SUM(CASE WHEN success = 1 THEN 1 ELSE 0 END) as successes,
-                SUM(CASE WHEN success = 0 THEN 1 ELSE 0 END) as failures
-            FROM decoded_messages 
-            WHERE timestamp >= $weekAgo
-            GROUP BY day
-            ORDER BY day DESC
-        """).use { cursor ->
-                LogUtils.e("DB_DUMP", "\n📅 LAST 7 DAYS ACTIVITY:")
-                if (cursor.count == 0) {
-                    LogUtils.e("DB_DUMP", "  No activity in last 7 days")
-                } else {
-                    while (cursor.moveToNext()) {
-                        val day = cursor.getString(0)
-                        val total = cursor.getInt(1)
-                        val successes = cursor.getInt(2)
-                        val failures = cursor.getInt(3)
-                        LogUtils.e("DB_DUMP", "  $day: $total msgs (✅$successes/❌$failures)")
-                    }
-                }
-            }
-
-            // Top senders
-            db.query("""
-            SELECT 
-                sender,
-                COUNT(*) as count,
-                SUM(CASE WHEN success = 1 THEN 1 ELSE 0 END) as successes
-            FROM decoded_messages 
-            GROUP BY sender
-            ORDER BY count DESC
-            LIMIT 10
-        """).use { cursor ->
-                LogUtils.e("DB_DUMP", "\n👥 TOP SENDERS:")
-                var rank = 1
-                while (cursor.moveToNext()) {
-                    val encryptedSender = cursor.getString(0)
-                    val count = cursor.getInt(1)
-                    val successes = cursor.getInt(2)
-                    val failRate = ((count - successes) * 100 / count)
-
-                    // Try to decrypt sender for display (may fail if corrupted)
-                    val senderDisplay = try {
-                        AppCryptoManager.decrypt64Value(encryptedSender)
-                    } catch (e: Exception) {
-                        "[encrypted: ${encryptedSender.take(10)}...]"
-                    }
-
-                    LogUtils.e("DB_DUMP", "  ${rank++}. $senderDisplay")
-                    LogUtils.e("DB_DUMP", "     Messages: $count (✅$successes, ❌${count-successes}, ${failRate}% fail)")
-                }
-            }
-
-            // Sample of recent records (with decrypted content)
-            LogUtils.e("DB_DUMP", "\n🔍 RECENT DECODED MESSAGES (last 10):")
-            db.query("""
-            SELECT * FROM decoded_messages 
-            ORDER BY timestamp DESC 
-            LIMIT 10
-        """).use { cursor ->
-                if (cursor.count == 0) {
-                    LogUtils.e("DB_DUMP", "  No messages found")
-                } else {
-                    while (cursor.moveToNext()) {
-                        val id = cursor.getString(cursor.getColumnIndexOrThrow("id"))
-                        val encryptedOriginal = cursor.getString(cursor.getColumnIndexOrThrow("original_message"))
-                        val encryptedDecoded = cursor.getString(cursor.getColumnIndexOrThrow("decoded_message"))
-                        val encryptedSender = cursor.getString(cursor.getColumnIndexOrThrow("sender"))
-                        val timestamp = cursor.getLong(cursor.getColumnIndexOrThrow("timestamp"))
-                        val success = cursor.getInt(cursor.getColumnIndexOrThrow("success")) == 1
-                        val scheme = cursor.getString(cursor.getColumnIndexOrThrow("decoding_scheme"))
-                        val isRead = cursor.getInt(cursor.getColumnIndexOrThrow("is_read")) == 1
-
-                        LogUtils.e("DB_DUMP", "\n  ────────────────────")
-                        LogUtils.e("DB_DUMP", "  🆔 ID: ${id.take(8)}...")
-                        LogUtils.e("DB_DUMP", "  📅 Time: ${formatTimestamp(timestamp)}")
-                        LogUtils.e("DB_DUMP", "  ${if (success) "✅" else "❌"} Success: $success | Scheme: $scheme | Read: $isRead")
-
-                        // Try to decrypt content
-                        try {
-                            val sender = AppCryptoManager.decrypt64Value(encryptedSender)
-                            LogUtils.e("DB_DUMP", "  👤 From: $sender")
-                        } catch (e: Exception) {
-                            LogUtils.e("DB_DUMP", "  👤 From: [encrypted: ${encryptedSender.take(20)}...]")
-                        }
-
-                        try {
-                            val original = AppCryptoManager.decrypt64Value(encryptedOriginal)
-                            LogUtils.e("DB_DUMP", "  📝 Original: ${original.take(100)}${if (original.length > 100) "..." else ""}")
-                        } catch (e: Exception) {
-                            LogUtils.e("DB_DUMP", "  📝 Original: [encrypted: ${encryptedOriginal.take(30)}...]")
-                        }
-
-                        try {
-                            val decoded = AppCryptoManager.decrypt64Value(encryptedDecoded)
-                            LogUtils.e("DB_DUMP", "  🔓 Decoded: ${decoded.take(100)}${if (decoded.length > 100) "..." else ""}")
-                        } catch (e: Exception) {
-                            LogUtils.e("DB_DUMP", "  🔓 Decoded: [encrypted: ${encryptedDecoded.take(30)}...]")
-                        }
-                    }
-                }
-            }
-
-            // Summary with cleanup recommendations
-            LogUtils.e("DB_DUMP", "\n💡 RECOMMENDATIONS:")
-
-            // Check for old messages
-            val threeMonthsAgo = System.currentTimeMillis() - (90 * 24 * 60 * 60 * 1000)
-            db.query("SELECT COUNT(*) FROM decoded_messages WHERE timestamp < $threeMonthsAgo").use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val oldCount = cursor.getInt(0)
-                    if (oldCount > 0) {
-                        LogUtils.e("DB_DUMP", "  • $oldCount messages older than 3 months")
-                    }
-                }
-            }
-
-            // Check for failed decryptions
-            db.query("SELECT COUNT(*) FROM decoded_messages WHERE success = 0").use { cursor ->
-                if (cursor.moveToFirst()) {
-                    val failedCount = cursor.getInt(0)
-                    if (failedCount > 100) {
-                        LogUtils.e("DB_DUMP", "  • $failedCount failed decryption attempts (may indicate corrupted data)")
-                    }
-                }
-            }
-
-            LogUtils.e("DB_DUMP", "🚨 ===== END DECODED MESSAGES ANALYSIS =====\n")
-
-        } catch (e: Exception) {
-            LogUtils.e("DB_DUMP", "❌ Error analyzing decoded_messages table", e)
-        }
-    }
 
     // Helper function to format timestamps
     private fun formatTimestamp(timestamp: Long): String {
-        return try {
+        return safeRun(TAG, defaultValue = timestamp.toString()) {
             val date = Date(timestamp)
             SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.getDefault()).format(date)
-        } catch (e: Exception) {
-            timestamp.toString()
         }
     }
 
@@ -892,51 +657,49 @@ class DatabaseManager private constructor(context: Context) {
     // =============================================
 
     fun testDatabaseOperations(context: Context): Boolean {
-        return try {
-            LogUtils.d(null,"DatabaseManager", "🧪 Testing database...")
+        return safeRun(TAG, context, defaultValue = false) {
+            LogUtils.d(null, TAG, "🧪 Testing database...")
 
-            LogUtils.d(null,"DatabaseManager", "🚨 IMMEDIATE CLEANING TEST CONVERSATIONS...")
+            LogUtils.d(null, TAG, "🚨 IMMEDIATE CLEANING TEST CONVERSATIONS...")
             val testPhone = TESTPHONENUMBER
 
             val phoneHash = AppCryptoManager.encrypt64Key(testPhone)
             val rowsDeletedByHash = database.chatConversationDao().deleteByPhoneHash(phoneHash)
-            LogUtils.d(null,"DatabaseManager", "   Chats cleaned via hash: $rowsDeletedByHash")
+            LogUtils.d(null, TAG, "   Chats cleaned via hash: $rowsDeletedByHash")
 
             val encryptedPhone = AppCryptoManager.encrypt64Value(testPhone)
             val rowsDeletedByPhone = database.chatConversationDao().deleteByPhoneNumber(encryptedPhone)
-            LogUtils.d(null,"DatabaseManager", "   Chat cleaned via number: $rowsDeletedByPhone")
+            LogUtils.d(null, TAG, "   Chat cleaned via number: $rowsDeletedByPhone")
 
-            try {
+            safeRun(TAG, context, onError = { e ->
+                LogUtils.d(null, TAG, "⚠️ Error scanning for cleaning: ${e.message}")
+            }) {
                 val allConversations = database.chatConversationDao().getAll()
                 allConversations.forEach { conv ->
-                    try {
+                    safeRun(TAG, context) {
                         val decryptedPhone = AppCryptoManager.decrypt64Value(conv.phoneNumber)
                         if (decryptedPhone == testPhone) {
                             database.chatConversationDao().delete(conv)
-                            LogUtils.d(null,"DatabaseManager", "   Chat deleted via scanning: ID=${conv.id}")
+                            LogUtils.d(null, TAG, "   Chat deleted via scanning: ID=${conv.id}")
                         }
-                    } catch (e: Exception) {
-                        // Ignore decryption errors
                     }
                 }
-            } catch (e: Exception) {
-                LogUtils.d(null,"DatabaseManager", "⚠️ Error scanning for cleaning: ${e.message}")
             }
 
             val testContactId = "test_${System.currentTimeMillis()}"
-            LogUtils.d(null,"DatabaseManager", "   Cleaning test contacts...")
+            LogUtils.d(null, TAG, "   Cleaning test contacts...")
             val testContacts = database.trustedContactDao().getAllSync()
                 .filter { it.contactId?.contains("test_") == true }
             testContacts.forEach { contact ->
                 database.trustedContactDao().delete(contact)
-                LogUtils.d(null,"DatabaseManager", "   Deleted contact: ${contact.contactId}")
+                LogUtils.d(null, TAG, "   Deleted contact: ${contact.contactId}")
             }
 
             // === NOW START TESTING ===
-            LogUtils.d(null,"DatabaseManager", "✅ Clean db env - start test...")
+            LogUtils.d(null, TAG, "✅ Clean db env - start test...")
 
             // === TEST 1: TRUSTED CONTACTS ===
-            LogUtils.d(null,"DatabaseManager", "👥 Testing TrustedContacts...")
+            LogUtils.d(null, TAG, "👥 Testing TrustedContacts...")
 
             // First, repair any corrupted contacts
             repairTrustedContacts(context)
@@ -953,15 +716,15 @@ class DatabaseManager private constructor(context: Context) {
             // Verify reading - with resilience
             val contacts = getTrustedContactsResilient(context)
             val contactTestPassed = contacts.any { it.contactId == testContact.contactId }
-            LogUtils.d(null,"DatabaseManager", if (contactTestPassed) "✅ TrustedContacts OK" else "❌ TrustedContacts FAILED")
+            LogUtils.d(null, TAG, if (contactTestPassed) "✅ TrustedContacts OK" else "❌ TrustedContacts FAILED")
 
             if (!contactTestPassed) {
-                LogUtils.e("DatabaseManager", "❌ Test contact not found! Expected ID: $testContactId")
-                LogUtils.e("DatabaseManager", "   Found IDs: ${contacts.map { it.contactId }}")
+                LogUtils.e(TAG, "❌ Test contact not found! Expected ID: $testContactId")
+                LogUtils.e(TAG, "   Found IDs: ${contacts.map { it.contactId }}")
             }
 
             // === TEST 2: CHAT CONVERSATIONS ===
-            LogUtils.d(null,"DatabaseManager", "💬 Test ChatConversations...")
+            LogUtils.d(null, TAG, "💬 Test ChatConversations...")
             val conversation = ChatConversation(
                 phoneNumber = testPhone,
                 contactName = "Test Conversation",
@@ -978,46 +741,46 @@ class DatabaseManager private constructor(context: Context) {
             Thread.sleep(500)
             val foundConversation = getChatConversation(testPhone, context)
             val conversationTestPassed = foundConversation != null && foundConversation.phoneNumber == testPhone
-            LogUtils.d(null,"DatabaseManager", if (conversationTestPassed) "✅ ChatConversations OK" else "❌ ChatConversations FAILED")
+            LogUtils.d(null, TAG, if (conversationTestPassed) "✅ ChatConversations OK" else "❌ ChatConversations FAILED")
 
             if (!conversationTestPassed) {
-                LogUtils.e("DatabaseManager", "❌ Conversation not found or phoneNumber mismatch")
-                LogUtils.e("DatabaseManager", "   Searched: $testPhone")
-                LogUtils.e("DatabaseManager", "   Found: ${foundConversation?.phoneNumber}")
+                LogUtils.e(TAG, "❌ Conversation not found or phoneNumber mismatch")
+                LogUtils.e(TAG, "   Searched: $testPhone")
+                LogUtils.e(TAG, "   Found: ${foundConversation?.phoneNumber}")
             }
 
             // === DIRECT TEST: ENCRYPTION SCHEME DIRECT DAO ===
-            LogUtils.d(null,"DatabaseManager", "🎯 Test EncryptionScheme Direct DAO...")
+            LogUtils.d(null, TAG, "🎯 Test EncryptionScheme Direct DAO...")
             var directTestPassed = false
 
             val directPhoneHash = AppCryptoManager.encrypt64Key(testPhone)
             val directEntity = database.chatConversationDao().findByPhoneHash(directPhoneHash)
 
             if (directEntity != null) {
-                LogUtils.d(null,"DatabaseManager", "  Entity found, ID: ${directEntity.id}")
+                LogUtils.d(null, TAG, "  Entity found, ID: ${directEntity.id}")
 
                 val newEncryptionScheme = "direct_dao_test_${System.currentTimeMillis()}"
                 directEntity.encryptionScheme = newEncryptionScheme
                 directEntity.updatedAt = System.currentTimeMillis()
 
                 database.chatConversationDao().update(directEntity)
-                LogUtils.d(null,"DatabaseManager", "  Entity directly updated with scheme: $newEncryptionScheme")
+                LogUtils.d(null, TAG, "  Entity directly updated with scheme: $newEncryptionScheme")
 
                 val reloadedEntity = database.chatConversationDao().findByPhoneHash(directPhoneHash)
                 if (reloadedEntity != null) {
                     directTestPassed = reloadedEntity.encryptionScheme == newEncryptionScheme
-                    LogUtils.d(null,"DatabaseManager", if (directTestPassed) "  ✅ DAO Direct Test OK" else "  ❌ Test diretto DAO FAILED")
-                    LogUtils.d(null,"DatabaseManager", "  Scheme after update: ${reloadedEntity.encryptionScheme}")
+                    LogUtils.d(null, TAG, if (directTestPassed) "  ✅ DAO Direct Test OK" else "  ❌ Test diretto DAO FAILED")
+                    LogUtils.d(null, TAG, "  Scheme after update: ${reloadedEntity.encryptionScheme}")
                 }
             }
 
             // === TEST EXTRA: ENCRYPTION SCHEME ===
-            LogUtils.d(null,"DatabaseManager", "🔐 Test EncryptionScheme...")
+            LogUtils.d(null, TAG, "🔐 Test EncryptionScheme...")
             var encryptionTestPassed = false
 
             if (conversationTestPassed) {
                 val conversationBefore = findConversationByPhoneNumber(testPhone, context)
-                LogUtils.d(null,"DatabaseManager", "📊 Scheme before update: ${conversationBefore?.encryptionScheme}")
+                LogUtils.d(null, TAG, "📊 Scheme before update: ${conversationBefore?.encryptionScheme}")
 
                 val newEncryptionScheme = "sisa_test_${System.currentTimeMillis()}"
                 val updateResult = updateChatEncryptionScheme(testPhone, newEncryptionScheme, context)
@@ -1027,44 +790,37 @@ class DatabaseManager private constructor(context: Context) {
                 val updatedConversation = findConversationByPhoneNumber(testPhone, context)
 
                 if (updatedConversation != null) {
-                    LogUtils.d(null,"DatabaseManager", "📊 Scheme AFTER update: ${updatedConversation.encryptionScheme}")
-                    LogUtils.d(null,"DatabaseManager", "📊 Scheme expected: $newEncryptionScheme")
+                    LogUtils.d(null, TAG, "📊 Scheme AFTER update: ${updatedConversation.encryptionScheme}")
+                    LogUtils.d(null, TAG, "📊 Scheme expected: $newEncryptionScheme")
 
                     encryptionTestPassed = updatedConversation.encryptionScheme == newEncryptionScheme
 
                     if (!encryptionTestPassed) {
-                        LogUtils.e("DatabaseManager", "❌ MISMATCH encryptionScheme!")
-                        LogUtils.e("DatabaseManager", "   Read: '${updatedConversation.encryptionScheme}'")
-                        LogUtils.e("DatabaseManager", "   Expected: '$newEncryptionScheme'")
+                        LogUtils.e(TAG, "❌ MISMATCH encryptionScheme!")
+                        LogUtils.e(TAG, "   Read: '${updatedConversation.encryptionScheme}'")
+                        LogUtils.e(TAG, "   Expected: '$newEncryptionScheme'")
                     }
 
-                    LogUtils.d(null,"DatabaseManager", if (encryptionTestPassed) "✅ EncryptionScheme OK" else "❌ EncryptionScheme FAILED")
+                    LogUtils.d(null, TAG, if (encryptionTestPassed) "✅ EncryptionScheme OK" else "❌ EncryptionScheme FAILED")
                 } else {
-                    LogUtils.e("DatabaseManager", "❌ Conversation not found after update!")
+                    LogUtils.e(TAG, "❌ Conversation not found after update!")
                 }
             } else {
-                LogUtils.e("DatabaseManager", "❌ Skipped EncryptionScheme test (conversation not saved)")
+                LogUtils.e(TAG, "❌ Skipped EncryptionScheme test (conversation not saved)")
             }
 
             // === TEST 3: CHAT MESSAGES ===
-            LogUtils.d(null,"DatabaseManager", "📨 Test ChatMessages...")
+            LogUtils.d(null, TAG, "📨 Test ChatMessages...")
             var messageTestPassed = false
             if (conversationTestPassed) {
                 val testMessage = ChatMessage(
-                    id = System.currentTimeMillis(),
                     conversationId = conversation.id,
                     text = "Ciao, questo è un test del database!",
                     sender = testPhone,
                     senderName = "Test Sender",
-                    timestamp = System.currentTimeMillis(),
                     trans_timestamp = System.currentTimeMillis() - 10000,
-                    isDecoded = true,
-                    isOutgoing = false,
                     isSent = true,
-                    isYMessage = false,
                     isSystemMessage = true,
-                    metadata = null,
-                    isReplaced = false
                 )
 
                 messageTestPassed = addMessageByPhoneNumber(testMessage, testPhone, context)
@@ -1076,13 +832,13 @@ class DatabaseManager private constructor(context: Context) {
                     messageTestPassed = messages.any { it.id == testMessage.id }
                 }
 
-                LogUtils.d(null,"DatabaseManager", if (messageTestPassed) "✅ ChatMessages OK" else "❌ ChatMessages FAILED")
+                LogUtils.d(null, TAG, if (messageTestPassed) "✅ ChatMessages OK" else "❌ ChatMessages FAILED")
             } else {
-                LogUtils.e("DatabaseManager", "❌ Skipped ChatMessages test (conversation not saved)")
+                LogUtils.e(TAG, "❌ Skipped ChatMessages test (conversation not saved)")
             }
 
             // === TEST 4: APP SETTINGS ===
-            LogUtils.d(null,"DatabaseManager", "⚙️ Test AppSettings...")
+            LogUtils.d(null, TAG, "⚙️ Test AppSettings...")
             val testSettingKey = "test_setting_${System.currentTimeMillis()}"
             val testSettingValue = "test_value_${System.currentTimeMillis()}"
 
@@ -1094,14 +850,16 @@ class DatabaseManager private constructor(context: Context) {
             val settingTestPassed = readValue == testSettingValue
 
             if (!settingTestPassed) {
-                LogUtils.e("DatabaseManager", "❌ Read value: '$readValue', expected: '$testSettingValue'")
+                LogUtils.e(TAG, "❌ Read value: '$readValue', expected: '$testSettingValue'")
             }
 
-            LogUtils.d(null,"DatabaseManager", if (settingTestPassed) "✅ AppSettings OK" else "❌ AppSettings FAILED")
+            LogUtils.d(null, TAG, if (settingTestPassed) "✅ AppSettings OK" else "❌ AppSettings FAILED")
 
             // === TEST 6: DECODED MESSAGES ===
-            LogUtils.d(null,"DatabaseManager", "🔍 Test DecodedMessages...")
-            val decodedTestPassed = try {
+            LogUtils.d(null, TAG, "🔍 Test DecodedMessages...")
+            val decodedTestPassed = safeRun(TAG, context, defaultValue = false, onError = { e ->
+                LogUtils.e(TAG, "❌ DecodedMessages FAILED", e)
+            }) {
                 saveDecodedMessage(
                     originalMessage = "Hello World",
                     decodedMessage = "Ciao Mondo",
@@ -1118,16 +876,15 @@ class DatabaseManager private constructor(context: Context) {
                 val hasTestMessage = decodedMessages.any {
                     it.originalMessage == "Hello World" && it.decodedMessage == "Ciao Mondo"
                 }
-                LogUtils.d(null,"DatabaseManager", if (hasTestMessage) "✅ DecodedMessages OK" else "❌ DecodedMessages FAILED")
+                LogUtils.d(null, TAG, if (hasTestMessage) "✅ DecodedMessages OK" else "❌ DecodedMessages FAILED")
                 hasTestMessage
-            } catch (e: Exception) {
-                LogUtils.e("DatabaseManager", "❌ DecodedMessages FAILED", e)
-                false
             }
 
             // === MINIMAL FINAL CLEANING ===
-            LogUtils.d(null,"DatabaseManager", "⚡ Final cleaning...")
-            try {
+            LogUtils.d(null, TAG, "⚡ Final cleaning...")
+            safeRun(TAG, context, onError = { e ->
+                LogUtils.e(TAG, "⚠️ Error final cleaning", e)
+            }) {
                 database.chatConversationDao().deleteByPhoneHash(phoneHash)
 
                 val encryptedSettingKey = AppCryptoManager.encrypt64Key(testSettingKey)
@@ -1135,9 +892,7 @@ class DatabaseManager private constructor(context: Context) {
 
                 removeTrustedContact(testContactId)
 
-                LogUtils.d(null,"DatabaseManager", "✅ Final cleaning complete (only test elements)")
-            } catch (e: Exception) {
-                LogUtils.e("DatabaseManager", "⚠️ Error final cleaning", e)
+                LogUtils.d(null, TAG, "✅ Final cleaning complete (only test elements)")
             }
 
             // === FINAL RESULT ===
@@ -1147,20 +902,20 @@ class DatabaseManager private constructor(context: Context) {
                     && settingTestPassed && decodedTestPassed
 
             if (allTestsPassed) {
-                LogUtils.d(null,"DatabaseManager", "🎉🎉🎉 ALL DB TESTS PASSED! 🎉🎉🎉")
-                LogUtils.d(null,"DatabaseManager", "✅ TrustedContacts: OK")
-                LogUtils.d(null,"DatabaseManager", "✅ ChatConversations: OK")
-                LogUtils.d(null,"DatabaseManager", "✅ ChatEncryptionTest: OK")
-                LogUtils.d(null,"DatabaseManager", "✅ ChatMessages: OK")
-                LogUtils.d(null,"DatabaseManager", "✅ AppSettings: OK")
-                LogUtils.d(null,"DatabaseManager", "✅ DecodedMessages: OK")
+                LogUtils.d(null, TAG, "🎉🎉🎉 ALL DB TESTS PASSED! 🎉🎉🎉")
+                LogUtils.d(null, TAG, "✅ TrustedContacts: OK")
+                LogUtils.d(null, TAG, "✅ ChatConversations: OK")
+                LogUtils.d(null, TAG, "✅ ChatEncryptionTest: OK")
+                LogUtils.d(null, TAG, "✅ ChatMessages: OK")
+                LogUtils.d(null, TAG, "✅ AppSettings: OK")
+                LogUtils.d(null, TAG, "✅ DecodedMessages: OK")
 
                 if (BuildConfig.DEBUG) {
                     //dumpFileSystemInfo(context)
                     //dumpFullDatabaseDetails(context)
                     //dumpDecodedMessagesTable(context)
                 }
-                LogUtils.d(null,"DatabaseManager", "\n🧹🧹🧹 CLEANING UP DECODED MESSAGES 🧹🧹🧹")
+                LogUtils.d(null, TAG, "\n🧹🧹🧹 CLEANING UP DECODED MESSAGES 🧹🧹🧹")
                 val deleted = cleanupDecodedMessages(
                     context,
                     olderThanDays = 2,
@@ -1170,79 +925,67 @@ class DatabaseManager private constructor(context: Context) {
                 )
 
             } else {
-                LogUtils.e("DatabaseManager", "⚠️ SOME DB TESTS FAILED")
-                LogUtils.e("DatabaseManager", "   TrustedContacts: ${if (contactTestPassed) "✅" else "❌"}")
-                LogUtils.e("DatabaseManager", "   ChatConversations: ${if (conversationTestPassed) "✅" else "❌"}")
-                LogUtils.e("DatabaseManager", "   ChatEncryptionTest: ${if (encryptionTestPassed) "✅" else "❌"}")
-                LogUtils.e("DatabaseManager", "   ChatMessages: ${if (messageTestPassed) "✅" else "❌"}")
-                LogUtils.e("DatabaseManager", "   AppSettings: ${if (settingTestPassed) "✅" else "❌"}")
-                LogUtils.e("DatabaseManager", "   DecodedMessages: ${if (decodedTestPassed) "✅" else "❌"}")
+                LogUtils.e(TAG, "⚠️ SOME DB TESTS FAILED")
+                LogUtils.e(TAG, "   TrustedContacts: ${if (contactTestPassed) "✅" else "❌"}")
+                LogUtils.e(TAG, "   ChatConversations: ${if (conversationTestPassed) "✅" else "❌"}")
+                LogUtils.e(TAG, "   ChatEncryptionTest: ${if (encryptionTestPassed) "✅" else "❌"}")
+                LogUtils.e(TAG, "   ChatMessages: ${if (messageTestPassed) "✅" else "❌"}")
+                LogUtils.e(TAG, "   AppSettings: ${if (settingTestPassed) "✅" else "❌"}")
+                LogUtils.e(TAG, "   DecodedMessages: ${if (decodedTestPassed) "✅" else "❌"}")
             }
 
             allTestsPassed
-
-        } catch (e: Exception) {
-            LogUtils.e("DatabaseManager", "❌❌❌ TEST DATABASE FAILED", e)
-            false
-        }
+        } ?: false
     }
 
     // Add this helper method to get trusted contacts resiliently
     private fun getTrustedContactsResilient(context: Context): List<TrustedContact> {
-        return try {
+        return safeRun(TAG, context, defaultValue = emptyList()) {
             val entities = database.trustedContactDao().getAllSync()
             val validContacts = mutableListOf<TrustedContact>()
 
             entities.forEach { entity ->
-                try {
-                    validContacts.add(entity.toDomain(context))
-                } catch (e: Exception) {
-                    LogUtils.e("DatabaseManager",
-                        "⚠️ Skipping corrupted contact: ${entity.contactId}", e)
+                safeRun(TAG, context, onError = { e ->
+                    LogUtils.e(TAG, "⚠️ Skipping corrupted contact: ${entity.contactId}", e)
                     // Optionally delete corrupted contacts
-                    try {
+                    safeRun(TAG, context, onError = { deleteError ->
+                        LogUtils.e(TAG, "   Failed to delete corrupted contact", deleteError)
+                    }) {
                         database.trustedContactDao().delete(entity)
-                        LogUtils.d("DatabaseManager", "   Deleted corrupted contact: ${entity.contactId}")
-                    } catch (deleteError: Exception) {
-                        LogUtils.e("DatabaseManager", "   Failed to delete corrupted contact", deleteError)
+                        LogUtils.d(TAG, "   Deleted corrupted contact: ${entity.contactId}")
                     }
+                }) {
+                    validContacts.add(entity.toDomain(context))
                 }
             }
 
             validContacts
-        } catch (e: Exception) {
-            LogUtils.e("DatabaseManager", "❌ Error reading trusted contacts", e)
-            emptyList()
-        }
+        } ?: emptyList()
     }
 
     // Add this repair method
     fun repairTrustedContacts(context: Context) {
-        try {
-            LogUtils.d(null,"DatabaseManager", "🔧 Repairing trusted contacts...")
+        safeRun(TAG, context) {
+            LogUtils.d(null, TAG, "🔧 Repairing trusted contacts...")
 
             val entities = database.trustedContactDao().getAllSync()
             var deleted = 0
 
             entities.forEach { entity ->
-                try {
-                    entity.toDomain(context)
-                } catch (e: Exception) {
-                    LogUtils.e("DatabaseManager",
-                        "❌ Corrupted contact found: ${entity.contactId}, deleting...")
+                safeRun(TAG, context, onError = { e ->
+                    LogUtils.e(TAG, "❌ Corrupted contact found: ${entity.contactId}, deleting...")
                     database.trustedContactDao().delete(entity)
                     deleted++
+                }) {
+                    entity.toDomain(context)
                 }
             }
 
             if (deleted > 0) {
-                LogUtils.d(null,"DatabaseManager", "✅ Deleted $deleted corrupted contacts")
+                LogUtils.d(null, TAG, "✅ Deleted $deleted corrupted contacts")
             } else {
-                LogUtils.d(null,"DatabaseManager", "✅ No corrupted contacts found")
+                LogUtils.d(null, TAG, "✅ No corrupted contacts found")
             }
-
-        } catch (e: Exception) {
-            LogUtils.e("DatabaseManager", "❌ Error repairing trusted contacts", e)
         }
     }
 
@@ -1254,7 +997,7 @@ class DatabaseManager private constructor(context: Context) {
      * Dump last n chat messages sorted by ID
      */
     fun dumpLastMessages(context: Context, n: Int = 2) {
-        try {
+        safeRun(TAG, context) {
             val db = database.openHelper.writableDatabase
 
             LogUtils.d("DB_DUMP", "\n" + "=".repeat(80))
@@ -1270,7 +1013,7 @@ class DatabaseManager private constructor(context: Context) {
 
                 if (cursor.count == 0) {
                     LogUtils.d("DB_DUMP", "No messages found")
-                    return
+                    return@safeRun
                 }
 
                 val columnNames = cursor.columnNames
@@ -1391,15 +1134,12 @@ class DatabaseManager private constructor(context: Context) {
             }
 
             LogUtils.d("DB_DUMP", "=".repeat(80) + "\n")
-
-        } catch (e: Exception) {
-            LogUtils.e("DB_DUMP", "❌ Error dumping messages", e)
         }
     }
 
 
     fun dumpFullDatabaseDetails(context: Context) {
-        try {
+        safeRun(TAG, context) {
             val db = database.openHelper.writableDatabase
 
             // For every important table
@@ -1407,19 +1147,19 @@ class DatabaseManager private constructor(context: Context) {
                 "chat_conversations",
                 "trusted_contacts",
                 "app_settings",
-               // "y_user_associations",
-               // "decoded_messages"
+                // "y_user_associations",
+                // "decoded_messages"
             )
 
             tables.forEach { tableName ->
-                LogUtils.d(null,"DB_DETAILS", "\n" + "=".repeat(80))
-                LogUtils.d(null,"DB_DETAILS", "📋 TABELLA: $tableName")
-                LogUtils.d(null,"DB_DETAILS", "=".repeat(80))
+                LogUtils.d(null, "DB_DETAILS", "\n" + "=".repeat(80))
+                LogUtils.d(null, "DB_DETAILS", "📋 TABELLA: $tableName")
+                LogUtils.d(null, "DB_DETAILS", "=".repeat(80))
 
                 try {
                     // Schema
                     db.query("PRAGMA table_info($tableName)").use { schemaCursor ->
-                        LogUtils.d(null,"DB_DETAILS", "SCHEMA:")
+                        LogUtils.d(null, "DB_DETAILS", "SCHEMA:")
                         while (schemaCursor.moveToNext()) {
                             val nameIndex = schemaCursor.getColumnIndex("name")
                             val typeIndex = schemaCursor.getColumnIndex("type")
@@ -1431,14 +1171,14 @@ class DatabaseManager private constructor(context: Context) {
                             val notnull = if (notnullIndex >= 0) schemaCursor.getInt(notnullIndex) else 0
                             val pk = if (pkIndex >= 0) schemaCursor.getInt(pkIndex) else 0
 
-                            LogUtils.d(null,"DB_DETAILS", "  $name ($type) ${if (pk > 0) "PRIMARY KEY" else ""} ${if (notnull == 1) "NOT NULL" else ""}")
+                            LogUtils.d(null, "DB_DETAILS", "  $name ($type) ${if (pk > 0) "PRIMARY KEY" else ""} ${if (notnull == 1) "NOT NULL" else ""}")
                         }
                     }
 
                     // Content
                     db.query("SELECT * FROM $tableName").use { dataCursor ->
                         val rowCount = dataCursor.count
-                        LogUtils.d(null,"DB_DETAILS", "\nTOTAL ROWS: $rowCount")
+                        LogUtils.d(null, "DB_DETAILS", "\nTOTAL ROWS: $rowCount")
 
                         if (rowCount > 0) {
                             val columnNames = dataCursor.columnNames
@@ -1447,7 +1187,7 @@ class DatabaseManager private constructor(context: Context) {
                             dataCursor.moveToFirst()
                             while (!dataCursor.isAfterLast) {
                                 displayedRows++
-                                LogUtils.d(null,"DB_DETAILS", "\n--- ROW $displayedRows of $rowCount ---")
+                                LogUtils.d(null, "DB_DETAILS", "\n--- ROW $displayedRows of $rowCount ---")
 
                                 for (i in columnNames.indices) {
                                     val columnName = columnNames[i]
@@ -1465,7 +1205,7 @@ class DatabaseManager private constructor(context: Context) {
                                         Cursor.FIELD_TYPE_BLOB -> "[BLOB ${dataCursor.getBlob(i)?.size ?: 0} bytes]"
                                         else -> "NULL"
                                     }
-                                    LogUtils.d(null,"DB_DETAILS", "  ${columnName.padEnd(20)}: $value")
+                                    LogUtils.d(null, "DB_DETAILS", "  ${columnName.padEnd(20)}: $value")
                                 }
 
                                 dataCursor.moveToNext()
@@ -1474,14 +1214,14 @@ class DatabaseManager private constructor(context: Context) {
                     }
 
                 } catch (e: Exception) {
-                    LogUtils.d(null,"DB_DETAILS", "❌ Table $tableName not found or error: ${e.message}")
+                    LogUtils.d(null, "DB_DETAILS", "❌ Table $tableName not found or error: ${e.message}")
                 }
             }
 
             // ============= CHAT MESSAGES - SHOW LATEST 50 PER CONVERSATION =============
-            LogUtils.d(null,"DB_DETAILS", "\n" + "=".repeat(80))
-            LogUtils.d(null,"DB_DETAILS", "📋 TABELLA: chat_messages (LATEST 50 PER CONVERSATION)")
-            LogUtils.d(null,"DB_DETAILS", "=".repeat(80))
+            LogUtils.d(null, "DB_DETAILS", "\n" + "=".repeat(80))
+            LogUtils.d(null, "DB_DETAILS", "📋 TABELLA: chat_messages (LATEST 50 PER CONVERSATION)")
+            LogUtils.d(null, "DB_DETAILS", "=".repeat(80))
 
             try {
                 // First, get all conversations
@@ -1494,7 +1234,7 @@ class DatabaseManager private constructor(context: Context) {
                     }
                 }
 
-                LogUtils.d(null,"DB_DETAILS", "Found ${conversations.size} conversations")
+                LogUtils.d(null, "DB_DETAILS", "Found ${conversations.size} conversations")
 
                 // For each conversation, get latest 50 messages
                 conversations.forEach { (convId, encryptedPhone) ->
@@ -1505,16 +1245,16 @@ class DatabaseManager private constructor(context: Context) {
                         "[encrypted: ${encryptedPhone.take(20)}...]"
                     }
 
-                    LogUtils.d(null,"DB_DETAILS", "\n" + "-".repeat(60))
-                    LogUtils.d(null,"DB_DETAILS", "💬 CONVERSATION ID: $convId - Phone: $phoneDisplay")
-                    LogUtils.d(null,"DB_DETAILS", "-".repeat(60))
+                    LogUtils.d(null, "DB_DETAILS", "\n" + "-".repeat(60))
+                    LogUtils.d(null, "DB_DETAILS", "💬 CONVERSATION ID: $convId - Phone: $phoneDisplay")
+                    LogUtils.d(null, "DB_DETAILS", "-".repeat(60))
 
                     // Get message count for this conversation
                     db.query("SELECT COUNT(*) FROM chat_messages WHERE conversation_id = $convId").use { countCursor ->
                         if (countCursor.moveToFirst()) {
                             val totalMessages = countCursor.getInt(0)
-                            LogUtils.d(null,"DB_DETAILS", "Total messages in conversation: $totalMessages")
-                            LogUtils.d(null,"DB_DETAILS", "Showing latest ${minOf(50, totalMessages)} messages")
+                            LogUtils.d(null, "DB_DETAILS", "Total messages in conversation: $totalMessages")
+                            LogUtils.d(null, "DB_DETAILS", "Showing latest ${minOf(50, totalMessages)} messages")
                         }
                     }
 
@@ -1527,7 +1267,7 @@ class DatabaseManager private constructor(context: Context) {
                 """).use { msgCursor ->
 
                         if (msgCursor.count == 0) {
-                            LogUtils.d(null,"DB_DETAILS", "  No messages found")
+                            LogUtils.d(null, "DB_DETAILS", "  No messages found")
                         } else {
                             val columnNames = msgCursor.columnNames
                             var msgIndex = 0
@@ -1535,7 +1275,7 @@ class DatabaseManager private constructor(context: Context) {
                             msgCursor.moveToFirst()
                             while (!msgCursor.isAfterLast) {
                                 msgIndex++
-                                LogUtils.d(null,"DB_DETAILS", "\n  --- MESSAGE $msgIndex of ${msgCursor.count} ---")
+                                LogUtils.d(null, "DB_DETAILS", "\n  --- MESSAGE $msgIndex of ${msgCursor.count} ---")
 
                                 for (i in columnNames.indices) {
                                     val columnName = columnNames[i]
@@ -1636,7 +1376,7 @@ class DatabaseManager private constructor(context: Context) {
 
                                     // Only show columns that have non-null values or are important
                                     if (value != "NULL" && value != null) {
-                                        LogUtils.d(null,"DB_DETAILS", "    ${columnName.padEnd(18)}: $value")
+                                        LogUtils.d(null, "DB_DETAILS", "    ${columnName.padEnd(18)}: $value")
                                     }
                                 }
 
@@ -1651,9 +1391,9 @@ class DatabaseManager private constructor(context: Context) {
             }
 
             // ============= METADATA STATISTICS =============
-            LogUtils.d(null,"DB_DETAILS", "\n" + "=".repeat(80))
-            LogUtils.d(null,"DB_DETAILS", "📊 METADATA STATISTICS")
-            LogUtils.d(null,"DB_DETAILS", "=".repeat(80))
+            LogUtils.d(null, "DB_DETAILS", "\n" + "=".repeat(80))
+            LogUtils.d(null, "DB_DETAILS", "📊 METADATA STATISTICS")
+            LogUtils.d(null, "DB_DETAILS", "=".repeat(80))
 
             try {
                 // Overall metadata stats
@@ -1667,16 +1407,16 @@ class DatabaseManager private constructor(context: Context) {
                 FROM chat_messages
             """).use { cursor ->
                     if (cursor.moveToFirst()) {
-                        LogUtils.d(null,"DB_DETAILS", "Total messages: ${cursor.getInt(0)}")
-                        LogUtils.d(null,"DB_DETAILS", "With metadata_json: ${cursor.getInt(1)}")
-                        LogUtils.d(null,"DB_DETAILS", "With metadata_type: ${cursor.getInt(2)}")
-                        LogUtils.d(null,"DB_DETAILS", "System messages: ${cursor.getInt(3)}")
-                        LogUtils.d(null,"DB_DETAILS", "Replaced messages: ${cursor.getInt(4)}")
+                        LogUtils.d(null, "DB_DETAILS", "Total messages: ${cursor.getInt(0)}")
+                        LogUtils.d(null, "DB_DETAILS", "With metadata_json: ${cursor.getInt(1)}")
+                        LogUtils.d(null, "DB_DETAILS", "With metadata_type: ${cursor.getInt(2)}")
+                        LogUtils.d(null, "DB_DETAILS", "System messages: ${cursor.getInt(3)}")
+                        LogUtils.d(null, "DB_DETAILS", "Replaced messages: ${cursor.getInt(4)}")
                     }
                 }
 
                 // Metadata types breakdown
-                LogUtils.d(null,"DB_DETAILS", "\nMetadata Types:")
+                LogUtils.d(null, "DB_DETAILS", "\nMetadata Types:")
                 db.query("""
                 SELECT metadata_type, COUNT(*) as count 
                 FROM chat_messages 
@@ -1687,7 +1427,7 @@ class DatabaseManager private constructor(context: Context) {
                     while (cursor.moveToNext()) {
                         val type = cursor.getString(0)
                         val count = cursor.getInt(1)
-                        LogUtils.d(null,"DB_DETAILS", "  • $type: $count messages")
+                        LogUtils.d(null, "DB_DETAILS", "  • $type: $count messages")
                     }
                 }
 
@@ -1696,9 +1436,9 @@ class DatabaseManager private constructor(context: Context) {
             }
 
             // ============= DECRYPTED CONTENT SAMPLES =============
-            LogUtils.d(null,"DB_DETAILS", "\n" + "=".repeat(80))
-            LogUtils.d(null,"DB_DETAILS", "🔓 LATEST 10 MESSAGES WITH FULL DECRYPTION")
-            LogUtils.d(null,"DB_DETAILS", "=".repeat(80))
+            LogUtils.d(null, "DB_DETAILS", "\n" + "=".repeat(80))
+            LogUtils.d(null, "DB_DETAILS", "🔓 LATEST 10 MESSAGES WITH FULL DECRYPTION")
+            LogUtils.d(null, "DB_DETAILS", "=".repeat(80))
 
             try {
                 db.query("""
@@ -1713,35 +1453,35 @@ class DatabaseManager private constructor(context: Context) {
                         cursor.moveToFirst()
                         while (!cursor.isAfterLast) {
                             index++
-                            LogUtils.d(null,"DB_DETAILS", "\n--- LATEST MESSAGE $index ---")
+                            LogUtils.d(null, "DB_DETAILS", "\n--- LATEST MESSAGE $index ---")
 
                             for (i in columnNames.indices) {
                                 val columnName = columnNames[i]
                                 when (columnName) {
-                                    "id" -> LogUtils.d(null,"DB_DETAILS", "  ID: ${cursor.getLong(i)}")
-                                    "conversation_id" -> LogUtils.d(null,"DB_DETAILS", "  Conversation: ${cursor.getLong(i)}")
+                                    "id" -> LogUtils.d(null, "DB_DETAILS", "  ID: ${cursor.getLong(i)}")
+                                    "conversation_id" -> LogUtils.d(null, "DB_DETAILS", "  Conversation: ${cursor.getLong(i)}")
                                     "text" -> {
                                         val encrypted = cursor.getString(i)
                                         try {
                                             val decrypted = AppCryptoManager.decrypt64Value(encrypted)
-                                            LogUtils.d(null,"DB_DETAILS", "  TEXT: $decrypted")
+                                            LogUtils.d(null, "DB_DETAILS", "  TEXT: $decrypted")
                                         } catch (e: Exception) {
-                                            LogUtils.d(null,"DB_DETAILS", "  TEXT: [ENCRYPTED] $encrypted")
+                                            LogUtils.d(null, "DB_DETAILS", "  TEXT: [ENCRYPTED] $encrypted")
                                         }
                                     }
                                     "sender" -> {
                                         val encrypted = cursor.getString(i)
                                         try {
                                             val decrypted = AppCryptoManager.decrypt64Value(encrypted)
-                                            LogUtils.d(null,"DB_DETAILS", "  SENDER: $decrypted")
+                                            LogUtils.d(null, "DB_DETAILS", "  SENDER: $decrypted")
                                         } catch (e: Exception) {
-                                            LogUtils.d(null,"DB_DETAILS", "  SENDER: [ENCRYPTED]")
+                                            LogUtils.d(null, "DB_DETAILS", "  SENDER: [ENCRYPTED]")
                                         }
                                     }
-                                    "timestamp" -> LogUtils.d(null,"DB_DETAILS", "  TIME: ${formatTimestamp(cursor.getLong(i))}")
+                                    "timestamp" -> LogUtils.d(null, "DB_DETAILS", "  TIME: ${formatTimestamp(cursor.getLong(i))}")
                                     "metadata_type" -> {
                                         val type = cursor.getString(i)
-                                        if (type != null) LogUtils.d(null,"DB_DETAILS", "  METADATA TYPE: $type")
+                                        if (type != null) LogUtils.d(null, "DB_DETAILS", "  METADATA TYPE: $type")
                                     }
                                     "metadata_json" -> {
                                         val json = cursor.getString(i)
@@ -1754,15 +1494,15 @@ class DatabaseManager private constructor(context: Context) {
                                                 }
                                                 try {
                                                     val jsonObj = org.json.JSONObject(decryptedJson)
-                                                    LogUtils.d(null,"DB_DETAILS", "  METADATA:")
+                                                    LogUtils.d(null, "DB_DETAILS", "  METADATA:")
                                                     jsonObj.keys().forEach { key ->
-                                                        LogUtils.d(null,"DB_DETAILS", "    $key: ${jsonObj.get(key)}")
+                                                        LogUtils.d(null, "DB_DETAILS", "    $key: ${jsonObj.get(key)}")
                                                     }
                                                 } catch (e: Exception) {
-                                                    LogUtils.d(null,"DB_DETAILS", "  METADATA: $decryptedJson")
+                                                    LogUtils.d(null, "DB_DETAILS", "  METADATA: $decryptedJson")
                                                 }
                                             } catch (e: Exception) {
-                                                LogUtils.d(null,"DB_DETAILS", "  METADATA: [encrypted]")
+                                                LogUtils.d(null, "DB_DETAILS", "  METADATA: [encrypted]")
                                             }
                                         }
                                     }
@@ -1776,14 +1516,11 @@ class DatabaseManager private constructor(context: Context) {
             } catch (e: Exception) {
                 LogUtils.e("DB_DETAILS", "❌ Error getting decrypted samples", e)
             }
-
-        } catch (e: Exception) {
-            LogUtils.e("DB_DETAILS", "❌ Error detailed dump", e)
         }
     }
 
     fun logDatabaseDump(context: Context) {
-        try {
+        safeRun(TAG, context) {
             LogUtils.e("DB_DUMP", "🚨 START DUMP SINCRONOUS DATABASE 🚨")
 
             // Timestamp
@@ -1815,16 +1552,13 @@ class DatabaseManager private constructor(context: Context) {
             dumpEncryptionStatus(context)
 
             LogUtils.e("DB_DUMP", "🚨 END DATABASE DUMP 🚨")
-
-        } catch (e: Exception) {
-            LogUtils.e("DB_DUMP", "💥 ERROR DURING DUMP", e)
         }
     }
 
 
     // Add this to your DatabaseManager class
     fun verifyMigrationSuccessful(): Boolean {
-        return try {
+        return safeRun(TAG, appContext, defaultValue = false) {
             LogUtils.d(null, "MIGRATION_TEST", "🔍 Verifying migration to version 6...")
 
             val db = database.openHelper.writableDatabase
@@ -1841,7 +1575,7 @@ class DatabaseManager private constructor(context: Context) {
             LogUtils.d(null, "MIGRATION_TEST", "Database version: $dbVersion")
             if (dbVersion != 6) {
                 LogUtils.d(null, "MIGRATION_TEST", "❌ Wrong database version: expected 6, got $dbVersion")
-                return false
+                return@safeRun false
             }
 
             // Check if new columns exist in chat_messages table
@@ -1864,7 +1598,7 @@ class DatabaseManager private constructor(context: Context) {
             if (missingColumns.isNotEmpty()) {
                 LogUtils.d(null, "MIGRATION_TEST",
                     "❌ Missing columns: ${missingColumns.joinToString()}")
-                return false
+                return@safeRun false
             }
 
             // Check if indexes were created
@@ -1881,7 +1615,7 @@ class DatabaseManager private constructor(context: Context) {
             if (missingIndexes.isNotEmpty()) {
                 LogUtils.d(null, "MIGRATION_TEST",
                     "❌ Missing indexes: ${missingIndexes.joinToString()}")
-                return false
+                return@safeRun false
             }
 
             // Test inserting a record with new fields to verify schema
@@ -1899,20 +1633,16 @@ class DatabaseManager private constructor(context: Context) {
 
             } catch (e: Exception) {
                 LogUtils.d(null, "MIGRATION_TEST", "❌ Failed to insert test data: ${e.message}")
-                return false
+                return@safeRun false
             }
 
             LogUtils.d(null, "MIGRATION_TEST", "✅ All migration checks passed!")
             true
-
-        } catch (e: Exception) {
-            LogUtils.e("MIGRATION_TEST", "❌ Migration verification failed with exception", e)
-            false
-        }
+        } ?: false
     }
 
     private fun dumpFileSystemInfo(context: Context) {
-        try {
+        safeRun(TAG, context) {
             val filesDir = context.filesDir
             LogUtils.e("DB_DUMP", "📁 Directory files: ${filesDir.absolutePath}")
             LogUtils.e("DB_DUMP", "📁 Esists: ${filesDir.exists()}")
@@ -1931,14 +1661,11 @@ class DatabaseManager private constructor(context: Context) {
                 LogUtils.e("DB_DUMP", "      Dimension: ${file.length()} bytes")
                 LogUtils.e("DB_DUMP", "      Modified: ${Date(file.lastModified())}")
             }
-
-        } catch (e: Exception) {
-            LogUtils.e("DB_DUMP", "❌ Error filesystem analysis", e)
         }
     }
 
     private fun dumpDatabaseInfo(db: SupportSQLiteDatabase, context: Context) {
-        try {
+        safeRun(TAG, context) {
             LogUtils.e("DB_DUMP", "🗃️ Database opened with success")
 
             // Info SQLite
@@ -1968,14 +1695,11 @@ class DatabaseManager private constructor(context: Context) {
             } catch (e: Exception) {
                 LogUtils.e("DB_DUMP", "   ❌ Integrity check fallito", e)
             }
-
-        } catch (e: Exception) {
-            LogUtils.e("DB_DUMP", "❌ Error info database", e)
         }
     }
 
     private fun dumpDatabaseInfoFallback(context: Context) {
-        try {
+        safeRun(TAG, context) {
             LogUtils.e("DB_DUMP", "🔄 Tentativo fallback...")
 
             val dbName = AppDatabase.getEncryptedDatabaseName(context)
@@ -1987,14 +1711,11 @@ class DatabaseManager private constructor(context: Context) {
             } else {
                 LogUtils.e("DB_DUMP", "❌ Database file does NOT exist")
             }
-
-        } catch (e: Exception) {
-            LogUtils.e("DB_DUMP", "❌ Error db dump fallback", e)
         }
     }
 
     private fun dumpTableData(db: SupportSQLiteDatabase) {
-        try {
+        safeRun(TAG, appContext) {
             // Lista tutte le tabelle
             db.query("SELECT name, sql FROM sqlite_master WHERE type='table' ORDER BY name").use { cursor ->
                 LogUtils.e("DB_DUMP", "📊 Tables found: ${cursor.count}")
@@ -2020,14 +1741,11 @@ class DatabaseManager private constructor(context: Context) {
                     }
                 }
             }
-
-        } catch (e: Exception) {
-            LogUtils.e("DB_DUMP", "❌ Error dump tables", e)
         }
     }
 
     private fun dumpEncryptionStatus(context: Context) {
-        try {
+        safeRun(TAG, context) {
             LogUtils.e("DB_DUMP", "🔐 Encryption status:")
 
             val cryptoActive = AppCryptoManager.isEncryptionActive()
@@ -2036,14 +1754,11 @@ class DatabaseManager private constructor(context: Context) {
             // Database name
             val dbName = AppDatabase.getEncryptedDatabaseName(context)
             LogUtils.e("DB_DUMP", "   Encrypted DB name: $dbName")
-
-        } catch (e: Exception) {
-            LogUtils.e("DB_DUMP", "❌ Error Encryption status", e)
         }
     }
 
     private fun dumpStorageStatus(context: Context) {
-        try {
+        safeRun(TAG, context) {
             LogUtils.e("DB_DUMP", "💾 Memory status:")
 
             val filesDir = context.filesDir
@@ -2059,9 +1774,6 @@ class DatabaseManager private constructor(context: Context) {
             if (freeSpace < 10 * 1024 * 1024) { // < 10MB
                 LogUtils.e("DB_DUMP", "   ⚠️ BEWARE: Free space less than 10MB")
             }
-
-        } catch (e: Exception) {
-            LogUtils.e("DB_DUMP", "❌ Error dump memory status", e)
         }
     }
 
@@ -2069,36 +1781,36 @@ class DatabaseManager private constructor(context: Context) {
      * Search for conversation - robust version
      */
     fun findConversationByPhoneNumber(phoneNumber: String, context: Context): ChatConversation? {
-        return try {
-            LogUtils.d(null,"DatabaseManager", "🔍 FIND conversation for: $phoneNumber")
+        return safeRun(TAG, context, defaultValue=null) {
+            LogUtils.d(null, TAG, "🔍 FIND conversation for: $phoneNumber")
 
             val normalized = PhoneUtils.normalizePhoneNumber(phoneNumber)
-            LogUtils.d(null,"DatabaseManager", "  Normalized: $normalized")
+            LogUtils.d(null, TAG, "  Normalized: $normalized")
 
             // TRY 1: Use phone_hash
             val phoneHash = AppCryptoManager.encrypt64Key(normalized)
-            LogUtils.d(null,"DatabaseManager", "  Phone hash: $phoneHash")
+            LogUtils.d(null, TAG, "  Phone hash: $phoneHash")
 
             var entity = database.chatConversationDao().findByPhoneHash(phoneHash)
 
             if (entity != null) {
-                LogUtils.d(null,"DatabaseManager", "  ✅ Found via phone_hash")
-                entity.toDomain(context)
+                LogUtils.d(null, TAG, "  ✅ Found via phone_hash")
+                return@safeRun entity.toDomain(context)
             }
 
             // TRY 2: Use number (legacy)
             val encryptedPhone = AppCryptoManager.encrypt64Value(normalized)
-            LogUtils.d(null,"DatabaseManager", "  Encrypted number: ${encryptedPhone.take(20)}...")
+            LogUtils.d(null, TAG, "  Encrypted number: ${encryptedPhone.take(20)}...")
 
             entity = database.chatConversationDao().findByPhoneNumber(encryptedPhone)
 
             if (entity != null) {
-                LogUtils.d(null,"DatabaseManager", "  ✅ Found via encrypted number")
-                return entity.toDomain(context)
+                LogUtils.d(null, TAG, "  ✅ Found via encrypted number")
+                return@safeRun entity.toDomain(context)
             }
 
             // TRY 3: Scan all conversation
-            LogUtils.d(null,"DatabaseManager", "  🔍 Scanning all conversations...")
+            LogUtils.d(null, TAG, "  🔍 Scanning all conversations...")
             val allEntities = database.chatConversationDao().getAll()
 
             for (convEntity in allEntities) {
@@ -2107,8 +1819,8 @@ class DatabaseManager private constructor(context: Context) {
                     val normalizedConvPhone = PhoneUtils.normalizePhoneNumber(decryptedPhone)
 
                     if (normalizedConvPhone == normalized) {
-                        LogUtils.d(null,"DatabaseManager", "  ✅ Found via complete scanning")
-                        return convEntity.toDomain(context).apply {
+                        LogUtils.d(null, TAG, "  ✅ Found via complete scanning")
+                        return@safeRun convEntity.toDomain(context).apply {
                             val messages = getMessagesForConversationById(convEntity.id, context)
                             this.messages.addAll(messages)
                         }
@@ -2118,11 +1830,7 @@ class DatabaseManager private constructor(context: Context) {
                 }
             }
 
-            LogUtils.d(null,"DatabaseManager", "  ❌ No conversation found")
-            null
-
-        } catch (e: Exception) {
-            LogUtils.e("DatabaseManager", "❌ Error searching for conversation", e)
+            LogUtils.d(null, TAG, "  ❌ No conversation found")
             null
         }
     }

@@ -1,7 +1,18 @@
 <?xml version="1.0" encoding="utf-8"?>
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<!-- Scrolls: with big system fonts, or with the keyboard open, it is higher than the screen -->
+<ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
+    android:fadeScrollbars="false"
+    android:scrollbarStyle="outsideOverlay"
+    android:scrollbars="vertical">
+
+<!-- Takes the first focus, so that the panel opens at its top and without keyboard -->
+<LinearLayout
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:descendantFocusability="beforeDescendants"
+    android:focusableInTouchMode="true"
     android:orientation="vertical"
     android:padding="16dp">
 
@@ -53,7 +64,6 @@
                 android:layout_weight="1"
                 android:hint="@string/encoding_password_hint"
                 android:inputType="textMultiLine"
-                android:maxLines="3"
                 android:minLines="2"
                 android:singleLine="false"
                 android:padding="8dp"
@@ -151,7 +161,6 @@
                 android:layout_weight="1"
                 android:hint="@string/password_relationship_hint"
                 android:inputType="textMultiLine"
-                android:maxLines="3"
                 android:minLines="2"
                 android:singleLine="false"
                 android:padding="8dp"
@@ -159,7 +168,7 @@
                 android:background="@android:color/transparent"
                 android:imeOptions="actionDone"/>
 
-            <!-- Layout for the right most 2 buttons -->
+            <!-- Layout for the 3 rightmost buttons -->
             <LinearLayout
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
@@ -174,6 +183,17 @@
                     android:background="?attr/selectableItemBackgroundBorderless"
                     android:contentDescription="@string/content_description_generate_auto_password"
                     android:padding="6dp"
+                    android:layout_marginBottom="4dp"/>
+
+                <ImageButton
+                    android:id="@+id/qr_key_btn"
+                    android:layout_width="36dp"
+                    android:layout_height="36dp"
+                    android:src="@drawable/ic_lock_qr"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/qr_key_button"
+                    android:tooltipText="@string/qr_key_button"
+                    android:padding="5dp"
                     android:layout_marginBottom="4dp"/>
 
                 <ImageButton
@@ -197,8 +217,11 @@
             android:text="@string/password_info_text"
             android:textSize="12sp"
             android:textColor="@color/middle_green"
-            android:layout_marginTop="8dp"
+            android:background="?attr/selectableItemBackground"
+            android:gravity="center_vertical"
+            android:minHeight="48dp"
             android:visibility="gone"/>
 
     </LinearLayout>
 </LinearLayout>
+</ScrollView>

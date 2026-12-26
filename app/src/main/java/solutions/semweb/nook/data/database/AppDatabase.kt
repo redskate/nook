@@ -10,6 +10,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import solutions.semweb.nook.BuildConfig
 import solutions.semweb.nook.LogUtils
 import solutions.semweb.nook.crypto.AppCryptoManager
+import solutions.semweb.nook.safeRun
 import java.io.File
 
 @Database(
@@ -35,6 +36,8 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun decodedMessageDao(): DecodedMessageDao
 
     companion object {
+        private const val TAG = "AppDatabase"
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -43,17 +46,17 @@ abstract class AppDatabase : RoomDatabase() {
                 val dbName = getEncryptedDatabaseName(context)
                 val dbFile = File(context.filesDir, dbName)
 
-                LogUtils.d(null,"AppDatabase", "🔐 Database path: ${dbFile.absolutePath}")
-                LogUtils.d(null,"AppDatabase", "🔐 File exists: ${dbFile.exists()}")
+                LogUtils.d(null, TAG, "🔐 Database path: ${dbFile.absolutePath}")
+                LogUtils.d(null, TAG, "🔐 File exists: ${dbFile.exists()}")
 
                 val builder = Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     dbFile.absolutePath
                 )
-                    // MIGRATIONS
-                    // Keep fallback as safety net
-                    // It were so nice when it functioned....
+                // MIGRATIONS
+                // Keep fallback as safety net
+                // It were so nice when it functioned....
 
                 // ⭐⭐ SWL LOGGING: ⭐⭐
                 if (BuildConfig.DEBUG) {
@@ -72,38 +75,38 @@ abstract class AppDatabase : RoomDatabase() {
                 builder.addCallback(object : RoomDatabase.Callback() {
                     override fun onCreate(db: SupportSQLiteDatabase) {
                         super.onCreate(db)
-                        LogUtils.d(null,"AppDatabase", "✅ Database CREATED from scratch")
+                        LogUtils.d(null, TAG, "✅ Database CREATED from scratch")
 
                         // Log all created tables
-                        db.query("SELECT name FROM sqlite_master WHERE type='table'").use { cursor ->
-                            val tables = mutableListOf<String>()
-                            while (cursor.moveToNext()) {
-                                tables.add(cursor.getString(0))
+                        safeRun(TAG, null) {
+                            db.query("SELECT name FROM sqlite_master WHERE type='table'").use { cursor ->
+                                val tables = mutableListOf<String>()
+                                while (cursor.moveToNext()) {
+                                    tables.add(cursor.getString(0))
+                                }
+                                LogUtils.d(null, TAG, "📊 ${tables.joinToString(", ")} Tables created")
                             }
-                            LogUtils.d(null,"AppDatabase", "📊 ${tables.joinToString(", ")} Tables created")
                         }
                     }
 
                     override fun onOpen(db: SupportSQLiteDatabase) {
                         super.onOpen(db)
-                        LogUtils.d(null,"AppDatabase", "✅ Database OPEN")
+                        LogUtils.d(null, TAG, "✅ Database OPEN")
 
                         // Verify integrity
-                        try {
+                        safeRun(TAG, null) {
                             db.query("PRAGMA integrity_check").use { cursor ->
                                 if (cursor.moveToFirst()) {
                                     val result = cursor.getString(0)
-                                    LogUtils.d(null,"AppDatabase", "🔍 Integrity check: $result")
+                                    LogUtils.d(null, TAG, "🔍 Integrity check: $result")
                                 }
                             }
-                        } catch (e: Exception) {
-                            LogUtils.e("AppDatabase", "❌ Integrity check failed", e)
                         }
                     }
 
                     override fun onDestructiveMigration(db: SupportSQLiteDatabase) {
                         super.onDestructiveMigration(db)
-                        Log.w("AppDatabase", "⚠️ Destructive migration executed!")
+                        Log.w(TAG, "⚠️ Destructive migration executed!")
                     }
                 })
 
@@ -111,14 +114,14 @@ abstract class AppDatabase : RoomDatabase() {
                 INSTANCE = instance
 
                 // Immediate connection test
-                try {
+                safeRun(TAG, null) {
                     val dbConn = instance.openHelper.writableDatabase
-                    LogUtils.d(null,"AppDatabase", "✅ Database connection assessed")
+                    LogUtils.d(null, TAG, "✅ Database connection assessed")
 
                     dbConn.query("SELECT sqlite_version()").use { cursor ->
                         if (cursor.moveToFirst()) {
                             val version = cursor.getString(0)
-                            LogUtils.d(null,"AppDatabase", "📊 SQLite version: $version")
+                            LogUtils.d(null, TAG, "📊 SQLite version: $version")
                         }
                     }
 
@@ -126,12 +129,9 @@ abstract class AppDatabase : RoomDatabase() {
                     dbConn.query("SELECT COUNT(*) FROM sqlite_master WHERE type='table'").use { cursor ->
                         if (cursor.moveToFirst()) {
                             val tableCount = cursor.getInt(0)
-                            LogUtils.d(null,"AppDatabase", "📊 Number of tables: $tableCount")
+                            LogUtils.d(null, TAG, "📊 Number of tables: $tableCount")
                         }
                     }
-
-                } catch (e: Exception) {
-                    LogUtils.e("AppDatabase", "❌ Error connection test", e)
                 }
 
                 instance

@@ -42,6 +42,9 @@ class AppLockManager private constructor(private val appContext: Context) {
     private var lockCheckRunnable: Runnable? = null
     private val prefs = SharedPreferencesManager.getInstance(appContext)
 
+    // Android throws if a receiver that is not registered gets unregistered
+    private var isReceiverRegistered = false
+
     // Receiver for system events
     private val screenOffReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -68,10 +71,17 @@ class AppLockManager private constructor(private val appContext: Context) {
             addAction(Intent.ACTION_USER_PRESENT)
         }
 
-        try {
-            appContext.registerReceiver(screenOffReceiver, filter)
-        } catch (e: Exception) {
-            LogUtils.e(TAG, "❌ Error receiver registration", e)
+        safeRun(
+            tag = TAG,
+            context = appContext,
+            onError = { e ->
+                LogUtils.e(TAG, "❌ Error receiver registration", e)
+            }
+        ) {
+            if (!isReceiverRegistered) {
+                appContext.registerReceiver(screenOffReceiver, filter)
+                isReceiverRegistered = true
+            }
         }
 
         startLockCheckTimer()
@@ -84,10 +94,18 @@ class AppLockManager private constructor(private val appContext: Context) {
         lockCheckRunnable?.let { handler.removeCallbacks(it) }
         lockCheckRunnable = null
 
-        try {
+        // Never registered when the app protection is off
+        if (!isReceiverRegistered) return
+        isReceiverRegistered = false
+
+        safeRun(
+            tag = TAG,
+            context = appContext,
+            onError = { e ->
+                LogUtils.e(TAG, "❌ Error unregistering receiver", e)
+            }
+        ) {
             appContext.unregisterReceiver(screenOffReceiver)
-        } catch (e: IllegalArgumentException) {
-            // Receiver not registered -> ignore
         }
     }
 

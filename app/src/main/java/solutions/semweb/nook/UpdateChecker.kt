@@ -94,7 +94,24 @@ class UpdateChecker private constructor(private val context: Context) {
         }
 
         Thread {
-            try {
+            safeRun(
+                tag = TAG,
+                context = context,
+                onError = { e ->
+                    LogUtils.e(TAG, "❌ Error checking for updates", e)
+                    mainHandler.post {
+                        onComplete(
+                            UpdateInfo(
+                                latestVersion = BuildConfig.VERSION_NAME,
+                                currentVersion = BuildConfig.VERSION_NAME,
+                                isUpdateAvailable = false,
+                                downloadUrl = null,
+                                hasNewerVersion = false
+                            )
+                        )
+                    }
+                }
+            ) {
                 val currentVersion = BuildConfig.VERSION_NAME
                 val lastCheck = prefs.getLong(PREF_LAST_UPDATE_CHECK, 0)
                 val currentTime = System.currentTimeMillis()
@@ -104,7 +121,6 @@ class UpdateChecker private constructor(private val context: Context) {
                     val cachedLatest = prefs.getString(PREF_LATEST_VERSION, currentVersion)
                     val updateAvailable = prefs.getBoolean(PREF_UPDATE_AVAILABLE, false)
 
-                    // Check if the cached latest version is actually newer than current
                     val hasNewerVersion = isNewerVersion(cachedLatest, currentVersion)
 
                     mainHandler.post {
@@ -118,7 +134,7 @@ class UpdateChecker private constructor(private val context: Context) {
                             )
                         )
                     }
-                    return@Thread
+                    return@safeRun
                 }
 
                 // Perform actual check
@@ -128,7 +144,6 @@ class UpdateChecker private constructor(private val context: Context) {
                     val (latestVersion, hasNewerVersion) = versionCheckResult
                     val isUpdateAvailable = hasNewerVersion
 
-                    // Save to prefs
                     prefs.putString(PREF_LATEST_VERSION, latestVersion)
                     prefs.putBoolean(PREF_UPDATE_AVAILABLE, isUpdateAvailable)
                     prefs.putLong(PREF_LAST_UPDATE_CHECK, currentTime)
@@ -145,7 +160,6 @@ class UpdateChecker private constructor(private val context: Context) {
                         )
                     }
                 } else {
-                    // Failed to check - use current version as latest (no update)
                     mainHandler.post {
                         onComplete(
                             UpdateInfo(
@@ -157,19 +171,6 @@ class UpdateChecker private constructor(private val context: Context) {
                             )
                         )
                     }
-                }
-            } catch (e: Exception) {
-                LogUtils.e(TAG, "❌ Error checking for updates", e)
-                mainHandler.post {
-                    onComplete(
-                        UpdateInfo(
-                            latestVersion = BuildConfig.VERSION_NAME,
-                            currentVersion = BuildConfig.VERSION_NAME,
-                            isUpdateAvailable = false,
-                            downloadUrl = null,
-                            hasNewerVersion = false
-                        )
-                    )
                 }
             }
         }.start()
@@ -187,7 +188,14 @@ class UpdateChecker private constructor(private val context: Context) {
             return null
         }
 
-        return try {
+        return safeRun(
+            tag = TAG,
+            context = context,
+            defaultValue = null,
+            onError = { e ->
+                LogUtils.e(TAG, "❌ Error fetching versions", e)
+            }
+        ) {
             LogUtils.e(TAG, "📡 Checking for updates...")
 
             val request = okhttp3.Request.Builder()
@@ -228,9 +236,6 @@ class UpdateChecker private constructor(private val context: Context) {
                     null
                 }
             }
-        } catch (e: Exception) {
-            LogUtils.e(TAG, "❌ Error fetching versions", e)
-            null
         }
     }
 
@@ -276,7 +281,6 @@ class UpdateChecker private constructor(private val context: Context) {
         onProgress: (Int) -> Unit = {},
         onComplete: (Boolean, String?) -> Unit
     ) {
-
         // If Pure SMS mode is enabled, don't download
         if (isPureSmsMode()) {
             LogUtils.e(TAG, "📡 Pure SMS mode active - skipping APK download")
@@ -285,7 +289,14 @@ class UpdateChecker private constructor(private val context: Context) {
         }
 
         Thread {
-            try {
+            safeRun(
+                tag = TAG,
+                context = context,
+                onError = { e ->
+                    LogUtils.e(TAG, "❌ Download failed", e)
+                    onComplete(false, e.message ?: context.getString(R.string.unknown_error))
+                }
+            ) {
                 val downloadUrl = generateDownloadUrl(version)
                 val fileName = "nook-v$version.apk"
 
@@ -293,28 +304,62 @@ class UpdateChecker private constructor(private val context: Context) {
                 val outputFile = when {
                     // Android 10+ (API 29+) - Use MediaStore
                     Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q -> {
-                        try {
-                            downloadToDownloadsFolderUsingMediaStore(context, fileName, downloadUrl, onProgress)
-                        } catch (e: SecurityException) {
-                            LogUtils.e(TAG, "⚠️ MediaStore failed, falling back to cache: ${e.message}")
-                            downloadToCache(context, fileName, downloadUrl, onProgress)
-                        } catch (e: IOException) {
-                            LogUtils.e(TAG, "⚠️ MediaStore failed, falling back to cache: ${e.message}")
-                            downloadToCache(context, fileName, downloadUrl, onProgress)
+                        // Try MediaStore first
+                        var result: File? = null
+                        safeRun(
+                            tag = TAG,
+                            context = context,
+                            onError = { e ->
+                                LogUtils.e(TAG, "⚠️ MediaStore download failed: ${e.message}")
+                            }
+                        ) {
+                            result = downloadToDownloadsFolderUsingMediaStore(context, fileName, downloadUrl, onProgress)
                         }
+
+                        // If MediaStore failed, fallback to cache
+                        if (result == null || !result.exists() || result.length() == 0L) {
+                            LogUtils.e(TAG, "⚠️ MediaStore failed, falling back to cache")
+                            safeRun(
+                                tag = TAG,
+                                context = context,
+                                onError = { e ->
+                                    LogUtils.e(TAG, "⚠️ Cache download failed: ${e.message}")
+                                }
+                            ) {
+                                result = downloadToCache(context, fileName, downloadUrl, onProgress)
+                            }
+                        }
+                        result
                     }
 
                     // Android 7-9 (API 24-28) - Use traditional file access with permission check
                     else -> {
-                        try {
-                            downloadToDownloadsFolderLegacy(context, fileName, downloadUrl, onProgress)
-                        } catch (e: SecurityException) {
-                            LogUtils.e(TAG, "⚠️ Legacy download failed, falling back to cache: ${e.message}")
-                            downloadToCache(context, fileName, downloadUrl, onProgress)
-                        } catch (e: IOException) {
-                            LogUtils.e(TAG, "⚠️ Legacy download failed, falling back to cache: ${e.message}")
-                            downloadToCache(context, fileName, downloadUrl, onProgress)
+                        // Try legacy download first
+                        var result: File? = null
+                        safeRun(
+                            tag = TAG,
+                            context = context,
+                            onError = { e ->
+                                LogUtils.e(TAG, "⚠️ Legacy download failed: ${e.message}")
+                            }
+                        ) {
+                            result = downloadToDownloadsFolderLegacy(context, fileName, downloadUrl, onProgress)
                         }
+
+                        // If legacy failed, fallback to cache
+                        if (result == null || !result.exists() || result.length() == 0L) {
+                            LogUtils.e(TAG, "⚠️ Legacy download failed, falling back to cache")
+                            safeRun(
+                                tag = TAG,
+                                context = context,
+                                onError = { e ->
+                                    LogUtils.e(TAG, "⚠️ Cache download failed: ${e.message}")
+                                }
+                            ) {
+                                result = downloadToCache(context, fileName, downloadUrl, onProgress)
+                            }
+                        }
+                        result
                     }
                 }
 
@@ -325,10 +370,6 @@ class UpdateChecker private constructor(private val context: Context) {
                 } else {
                     onComplete(false, context.getString(R.string.download_failed_empty_file))
                 }
-
-            } catch (e: Exception) {
-                LogUtils.e(TAG, "❌ Download failed", e)
-                onComplete(false, e.message ?: context.getString(R.string.unknown_error))
             }
         }.start()
     }
@@ -343,32 +384,32 @@ class UpdateChecker private constructor(private val context: Context) {
         downloadUrl: String,
         onProgress: (Int) -> Unit
     ): File? {
-        try {
+        return safeRun(
+            tag = TAG,
+            context = context,
+            defaultValue = null,
+            onError = { e ->
+                LogUtils.e(TAG, "❌ MediaStore download failed", e)
+                throw e
+            }
+        ) {
             LogUtils.e(TAG, "📥 Downloading using MediaStore (Android 10+)")
 
-            // Create content values for the new file
             val contentValues = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
                 put(MediaStore.MediaColumns.MIME_TYPE, "application/vnd.android.package-archive")
                 put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
             }
 
-            // Insert into MediaStore
             val resolver = context.contentResolver
             val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, contentValues)
                 ?: throw IOException("Failed to create MediaStore entry")
 
-            // Open output stream through MediaStore
             resolver.openOutputStream(uri)?.use { outputStream ->
                 downloadFileToOutputStream(downloadUrl, outputStream, onProgress)
             } ?: throw IOException("Failed to open output stream")
 
-            // Try to get the actual file path for the return value
-            return getFileFromMediaStoreUri(uri, fileName)
-
-        } catch (e: Exception) {
-            LogUtils.e(TAG, "❌ MediaStore download failed", e)
-            throw e
+            getFileFromMediaStoreUri(uri, fileName)
         }
     }
 

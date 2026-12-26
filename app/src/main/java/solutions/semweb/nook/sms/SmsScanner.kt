@@ -4,9 +4,7 @@ import android.content.ContentResolver
 import android.content.Context
 import android.content.Intent
 import android.database.Cursor
-import android.net.Uri
 import android.os.Build
-import android.provider.ContactsContract
 import android.provider.Telephony
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -14,15 +12,15 @@ import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import solutions.semweb.nook.ChatMessage
 import solutions.semweb.nook.Constants
-import solutions.semweb.nook.Constants.MULTIPART_DELAY
 import solutions.semweb.nook.LogUtils
-import solutions.semweb.nook.MultipartInfo
 import solutions.semweb.nook.PhoneUtils
 import solutions.semweb.nook.SharedPreferencesManager
 import solutions.semweb.nook.chat.ChatManager
-import solutions.semweb.nook.crypto.CryptoManager
+import solutions.semweb.nook.crypto.EncryptionChecker
 import solutions.semweb.nook.crypto.EncryptionMapper
 import solutions.semweb.nook.data.database.DatabaseActor
+import solutions.semweb.nook.safeRun
+import solutions.semweb.nook.safeRunSuspend
 import java.util.Collections
 import java.util.Date
 import java.util.concurrent.atomic.AtomicBoolean
@@ -50,6 +48,7 @@ class SmsScanner(private val context: Context) {
     companion object {
         private val scanningLock = Any()
         private val isScanning = AtomicBoolean(false)
+        const val TAG = "SmsScanner"
     }
 
     data class ScanResult(
@@ -66,7 +65,7 @@ class SmsScanner(private val context: Context) {
     )
 
     private fun querySmsSince(sinceTime: Long): Cursor? {
-        return try {
+        return safeRun(TAG, context, defaultValue=null) {
             val contentResolver: ContentResolver = context.contentResolver
             val uri = Telephony.Sms.CONTENT_URI
 
@@ -86,13 +85,6 @@ class SmsScanner(private val context: Context) {
             val sortOrder = "${Telephony.Sms.DATE} DESC"
 
             contentResolver.query(uri, projection, selection, selectionArgs, sortOrder)
-
-        } catch (e: SecurityException) {
-            LogUtils.e(context, "SmsScanner", "❌ SMS permissions insufficient", e)
-            null
-        } catch (e: Exception) {
-            LogUtils.e(context, "SmsScanner", "❌ Error SMS query", e)
-            null
         }
     }
 
@@ -148,7 +140,10 @@ class SmsScanner(private val context: Context) {
             isScanning.set(true)
             val result = ScanResult()
 
-            try {
+            safeRun(TAG, context, onError = { e ->
+                result.error = e.message ?: "Unknown error"
+                LogUtils.e(context, Constants.SCANNER_TAG, "❌ Error scanning SMS", e)
+            }) {
                 val cutoffTime = System.currentTimeMillis() - (hoursBack * 60 * 60 * 1000L)
                 val cursor = querySmsSince(cutoffTime)
                 val existingMessages = getMessagesInTimeRange(phoneNumber, cutoffTime, System.currentTimeMillis())
@@ -161,10 +156,8 @@ class SmsScanner(private val context: Context) {
 
                 cursor?.use { c ->
                     while (c.moveToNext()) {
-                        try {
+                        safeRun(TAG, context, onError = { result.errors++ }) {
                             smsList.add(extractSmsFromCursor(c))
-                        } catch (e: Exception) {
-                            result.errors++
                         }
                     }
                 }
@@ -172,29 +165,22 @@ class SmsScanner(private val context: Context) {
                 val sortedSmsList = smsList.sortedBy { it.date }
 
                 for (sms in sortedSmsList) {
-                    try {
+                    safeRun(TAG, context, onError = { result.errors++ }) {
                         if (isSmsFromTargetContact(sms, phoneNumber)) {
                             result.totalScanned++ // track # of results from target
-                            val processed = processSmsLikeReceiver(
+                            processSmsLikeReceiver(
                                 sms,
                                 scanTimeWindow = hoursBack,
                                 result,
                                 existingMessages
                             )
                         }
-                    } catch (e: Exception) {
-                        result.errors++
-                        LogUtils.e(context, Constants.SCANNER_TAG, "Error processing SMS", e)
                     }
                 }
-
-            } catch (e: Exception) {
-                result.error = e.message ?: "Unknown error"
-                LogUtils.e(context, Constants.SCANNER_TAG, "❌ Error scanning SMS", e)
-            } finally {
-                isScanning.set(false)
             }
 
+            // Reset scanning flag even if error occurred
+            isScanning.set(false)
             return result
         }
     }
@@ -211,15 +197,20 @@ class SmsScanner(private val context: Context) {
                 normalizedTargetNumber.endsWith(normalizedSmsNumber)
     }
 
+    // In SmsScanner.kt, replace the processSmsLikeReceiver method:
+
     private fun processSmsLikeReceiver(
         sms: SmsData,
         scanTimeWindow: Int,
-        result: ScanResult, //structured passed for every sms
+        result: ScanResult,
         existingMessages: List<ChatMessage>
     ): Boolean {
         var dummyDeleted = false
 
-        try {
+        safeRun(TAG, context, onError = { e ->
+            LogUtils.e(context, TAG, "❌ Error processing SMS ${sms.id}", e)
+            result.errors++
+        }) {
             // Check if we should process this sender AT ALL
             if (!shouldProcessSender(sms.address)) {
                 LogUtils.d(context, "SmsScanner", "⛔ IGNORING SMS from untrusted sender: ${sms.address}")
@@ -234,109 +225,93 @@ class SmsScanner(private val context: Context) {
                 // Check if this SMS is already in database (but skip dummy/progress messages)
                 val smsIsProcessed = isSmsAlreadyProcessed(sms, existingMessages)
 
-                if (!smsIsProcessed)
-                {
+                if (!smsIsProcessed) {
                     LogUtils.d(context, "SmsScanner", "📨 Processing SMS from: ${sms.address}")
                     LogUtils.d(context, "SmsScanner", "  Text: '${sms.body.take(50)}...'")
                     LogUtils.d(context, "SmsScanner", "  Date SMS: ${sms.date} (${Date(sms.date)})")
 
-                    if (!CryptoManager.isLikelyEncrypted(sms.body)) {
+                    // ✅ REFACTORED: Use EncryptionChecker instead of manual checks
+                    if (!EncryptionChecker.isEncryptedMessage(sms.body)) {
+                        // Plaintext SMS
                         LogUtils.d(context, "SmsScanner", "  📝 SMS PLAINTEXT")
 
-                        val isPlaintext = !sms.body.trim().startsWith(EncryptionMapper.techSign+"e") && // e.g. #e
-                                !CryptoManager.hasEncryptionIndicators(sms.body)
-
-                        LogUtils.d(context, "SmsScanner", "  📝 IsPlaintext: $isPlaintext")
-
-                        // Save unencr/unenc message
                         chatManager.handleIncomingMessage(
                             messageText0 = sms.body,
                             isDecoded = false,
                             conversation = conversation,
                             transTimestamp = -1,
                             timestamp = sms.date,
-                            usedScheme = if (isPlaintext) EncryptionMapper.ENCRYPTION_TEXT else "",
+                            usedScheme = EncryptionMapper.ENCRYPTION_TEXT,
                             usedEncodingPassword = conversation.encodingPassword,
+                            usedEncoding = conversation.encoding,
+                            multiPartSize = 1,
+                            decryptionNotes = "",
+                            logistics = "S",
                         )
 
                         result.plaintext++
                         LogUtils.d(context, "SmsScanner", "  ✅ Saved SMS plaintext (timestamp: ${sms.date})")
 
                     } else {
-                        // Encrypted SMS
+                        // Encrypted SMS - use EncryptionChecker
                         LogUtils.d(context, "SmsScanner", "  🔐 Encrypted/Encoded SMS")
 
-                        val conversation = chatManager.getConversation(sms.address)
-
-                        // CRITICAL: If no conversation exists for encrypted message, skip
-                        if (conversation == null) {
-                            LogUtils.w(context, "SmsScanner",
-                                "⚠️ No conversation found for encrypted SMS from ${sms.address} - skipping")
-                            result.skippedUntrusted++
-                            return false
+                        // ✅ REFACTORED: Use EncryptionChecker for decryption
+                        val decryptionResult = runBlocking {
+                            EncryptionChecker.decryptIfNeeded(
+                                context = context,
+                                body = sms.body,
+                                encryptionScheme = conversation.encryptionScheme,
+                                encoding = conversation.encoding,
+                                encodingPassword = conversation.encodingPassword,
+                                phoneNumber = sms.address,
+                                timestamp = sms.date
+                            )
                         }
 
-                        val schemeToUse = conversation.encryptionScheme
-                        val encodingToUse = conversation.encoding
-                        val encodingPassword = conversation.encodingPassword
-
-                        // Extract timestamp
-                        val extractionResult = TimestampUtils.extractTimestampFromPrefix(sms.body, encodingToUse)
-                        val message = extractionResult.first
-                        val transmTimestamp = extractionResult.second
-
-                        val timestamp = transmTimestamp ?: 0
-
-                        val resultDecode = CryptoManager.decodeMessage(
-                            context,
-                            message,
-                            schemeToUse,
-                            encodingToUse,
-                            encodingPassword,
-                            sms.address,
-                            timestamp
-                        )
-
-                        if (resultDecode.success) {
-                            LogUtils.d(context, "SmsScanner", "  ✅ DECRYPTION SUCCESS ($schemeToUse)")
+                        if (decryptionResult.isEncrypted) {
+                            LogUtils.d(context, "SmsScanner",
+                                "  ✅ DECRYPTION SUCCESS (${decryptionResult.usedScheme})")
 
                             // Save in SharedPreferences
                             prefs.saveDecodedMessage(
                                 SharedPreferencesManager.DecodedMessage(
-                                    decodedMessage = resultDecode.decoded,
+                                    decodedMessage = decryptionResult.decryptedText,
                                     sender = sms.address,
                                     timestamp = sms.date,
-                                    trans_timestamp = -1,
+                                    trans_timestamp = decryptionResult.extractedTimestamp ?: -1,
                                     success = true,
-                                    senderName = conversation.contactName?: conversation.phoneNumber
+                                    senderName = conversation.contactName ?: conversation.phoneNumber
                                 )
                             )
 
-                            val partCount = 1
-
-                            // Add the real message WITH the part count in the prefix
+                            // Add the decrypted message
                             chatManager.handleIncomingMessage(
-                                messageText0 = resultDecode.decoded,
+                                messageText0 = decryptionResult.decryptedText,
                                 conversation = conversation,
-                                transTimestamp = -1,
+                                transTimestamp = decryptionResult.extractedTimestamp ?: -1,
                                 timestamp = sms.date,
-                                usedScheme = schemeToUse,
-                                usedEncoding = encodingToUse,
-                                usedEncodingPassword = conversation.encodingPassword,
-                                multiPartSize = partCount,
+                                usedScheme = decryptionResult.usedScheme,
+                                usedEncoding = decryptionResult.usedEncoding,
+                                usedEncodingPassword = decryptionResult.usedEncodingPassword,
+                                decryptionNotes = decryptionResult.decryptionNotes,
+                                isDecoded = true,
+                                multiPartSize = 1,
+                                logistics = "S",
                             )
 
                             result.decrypted++
-                            LogUtils.d(context, "SmsScanner", "  ✅ Decrypted SMS saved with part count: $partCount")
+                            LogUtils.d(context, "SmsScanner", "  ✅ Decrypted SMS saved")
 
                             // Force UI update
                             runBlocking {
-                                delay(200) // Give time for database operations
+                                delay(200)
                                 sendChatUpdateBroadcast(sms.address, true)
                             }
 
                         } else {
                             LogUtils.w(context, "SmsScanner", "  ❌ Decryption failed for SMS ${sms.id}")
+                            LogUtils.w(context, "SmsScanner", "     Notes: ${decryptionResult.decryptionNotes}")
                             result.errors++
                         }
                     }
@@ -349,18 +324,14 @@ class SmsScanner(private val context: Context) {
                         "✅ SMS processed ${sms.id} from ${sms.address} with timestamp: ${sms.date}")
                 }
             }
-        } catch (e: Exception) {
-            LogUtils.e(context, "SmsScanner", "❌ Error processing SMS ${sms.id}", e)
-            result.errors++
         }
 
         return dummyDeleted
     }
 
-    // Add this to SmsScanner.kt or create a separate debug helper class
     private suspend fun dumpLastNMessages(sender: String, n: Int = 5) {
         return withContext(Dispatchers.IO) {
-            try {
+            safeRunSuspend(TAG, context) {
                 LogUtils.d(context, "🔍 SmsScanner", "=".repeat(100))
                 LogUtils.d(context, "🔍 SmsScanner", "DUMPING LAST $n MESSAGES FOR: $sender")
                 LogUtils.d(context, "🔍 SmsScanner", "=".repeat(100))
@@ -373,7 +344,7 @@ class SmsScanner(private val context: Context) {
 
                 if (conversation == null) {
                     LogUtils.d(context, "🔍 SmsScanner", "❌ No conversation found for: $sender")
-                    return@withContext
+                    return@safeRunSuspend
                 }
 
                 LogUtils.d(context, "🔍 SmsScanner", "📱 Conversation ID: ${conversation.id} (Type: ${conversation.id?.javaClass?.simpleName})")
@@ -393,7 +364,7 @@ class SmsScanner(private val context: Context) {
 
                 if (lastMessages.isEmpty()) {
                     LogUtils.d(context, "🔍 SmsScanner", "❌ No messages found")
-                    return@withContext
+                    return@safeRunSuspend
                 }
 
                 LogUtils.d(context, "🔍 SmsScanner", "\n📋 LAST ${lastMessages.size} MESSAGES:")
@@ -405,7 +376,7 @@ class SmsScanner(private val context: Context) {
 
                     // Basic message info
                     LogUtils.d(context, "🔍 SmsScanner", "ID: ${msg.id} (Type: ${msg.id?.javaClass?.simpleName})")
-                    LogUtils.d(context, "🔍 SmsScanner", "Timestamp: ${msg.timestamp} (${java.util.Date(msg.timestamp)})")
+                    LogUtils.d(context, "🔍 SmsScanner", "Timestamp: ${msg.timestamp} (${Date(msg.timestamp)})")
                     LogUtils.d(context, "🔍 SmsScanner", "Sender: '${msg.sender}'")
                     LogUtils.d(context, "🔍 SmsScanner", "SenderName: '${msg.senderName}'")
                     LogUtils.d(context, "🔍 SmsScanner", "Text: '${msg.text}'")
@@ -470,114 +441,6 @@ class SmsScanner(private val context: Context) {
                 LogUtils.d(context, "🔍 SmsScanner", "  Dummy/progress messages: $dummyMessages")
                 LogUtils.d(context, "🔍 SmsScanner", "  Replaced messages: $replacedMessages")
                 LogUtils.d(context, "🔍 SmsScanner", "=".repeat(80))
-
-            } catch (e: Exception) {
-                LogUtils.e(context, "🔍 SmsScanner", "❌ Error dumping messages", e)
-            }
-        }
-    }
-
-    //
-    private suspend fun deleteDummyMessageById(messageId: Long, sender: String): Boolean {
-        return withContext(Dispatchers.IO) {
-            try {
-                LogUtils.d(context, "SmsScanner", "🗑️ Attempting to delete dummy message by ID: $messageId")
-
-                // DUMP THE LAST 5 MESSAGES BEFORE DELETION ATTEMPT
-                // dumpLastNMessages(sender, 3) // useful for debug
-
-                // FIRST - Check all messages for this conversation
-                val chatManager = ChatManager(context)
-                val allMessages = chatManager.getAllMessagesForConversation(sender)
-
-                LogUtils.d(context, "SmsScanner", "📋 All messages in conversation ($sender): ${allMessages.size}")
-
-                // Look for the dummy message
-                val dummyMessage = allMessages.find { msg ->
-                    msg.id == messageId ||
-                            (msg.isSystemMessage && msg.metadata?.get("type") == "multipart_progress")
-                }
-
-                if (dummyMessage == null) {
-                    LogUtils.w(context, "SmsScanner", "⚠️ No dummy message found in conversation!")
-                    // List all system messages to see what's there
-                    allMessages.filter { it.isSystemMessage }.forEach { msg ->
-                        LogUtils.d(context, "SmsScanner", "  System msg: ID=${msg.id}, type=${msg.metadata?.get("type")}")
-                    }
-                    return@withContext false
-                }
-
-                LogUtils.d(context, "SmsScanner", "✅ Found dummy message: ID=${dummyMessage.id}, text='${dummyMessage.text}'")
-
-                // Now try to delete
-                val databaseActor = DatabaseActor.getInstance(context)
-                val deleted = databaseActor.deleteMessageById(dummyMessage.id) // Use the ID we found
-
-                if (deleted) {
-                    LogUtils.d(context, "SmsScanner", "✅ Dummy message deleted successfully")
-                } else {
-                    LogUtils.e(context, "SmsScanner", "❌ Failed to delete dummy message")
-                }
-
-                deleted
-            } catch (e: Exception) {
-                LogUtils.e(context, "SmsScanner", "❌ Error", e)
-                false
-            }
-        }
-    }
-
-
-    /**
-     * Helper function to delete dummy message and ensure UI updates
-     */
-    private suspend fun deleteDummyMessageAndUpdate(dummyId: String, sender: String): Boolean {
-        return withContext(Dispatchers.IO) {
-            try {
-                LogUtils.d(context, "SmsScanner", "🗑️ Attempting to delete dummy message: $dummyId")
-
-                val databaseActor = DatabaseActor.getInstance(context)
-
-                // Method 1: Try to find and delete by metadata
-                var deleted = databaseActor.deleteDummyMessageByMetadata("dummy_id", dummyId)
-
-                if (!deleted) {
-                    // Method 2: Try to find by ID if stored elsewhere
-                    LogUtils.d(context, "SmsScanner", "🔄 Trying alternative deletion method")
-
-                    // Get all messages for this sender and look for the dummy
-                    val messages = chatManager.getAllMessagesForConversation(sender)
-                    val dummyMessage = messages.find { msg ->
-                        msg.metadata?.get("dummy_id") == dummyId ||
-                                msg.metadata?.get("type") == "multipart_progress"
-                    }
-
-                    if (dummyMessage != null && dummyMessage.id != null && dummyMessage.id!! > 0) {
-                        deleted = databaseActor.deleteMessageById(dummyMessage.id!!)
-                        LogUtils.d(context, "SmsScanner",
-                            "✅ Found and deleted dummy message by ID: ${dummyMessage.id}")
-                    }
-                }
-
-                if (deleted) {
-                    // Force a small delay to ensure database operation is complete
-                    delay(100)
-
-                    // Send broadcast to update UI
-                    withContext(Dispatchers.Main) {
-                        sendChatUpdateBroadcast(sender)
-                    }
-
-                    LogUtils.d(context, "SmsScanner", "✅ Dummy message successfully deleted")
-                } else {
-                    LogUtils.w(context, "SmsScanner", "⚠️ Could not delete dummy message: $dummyId")
-                }
-
-                deleted
-
-            } catch (e: Exception) {
-                LogUtils.e(context, "SmsScanner", "❌ Error in deleteDummyMessageAndUpdate", e)
-                false
             }
         }
     }
@@ -586,7 +449,7 @@ class SmsScanner(private val context: Context) {
      * Enhanced sendChatUpdateBroadcast with force refresh
      */
     private fun sendChatUpdateBroadcast(sender: String, forceRefresh: Boolean = true) {
-        try {
+        safeRun(TAG, context) {
             val updateIntent = Intent("${Constants.mainpackage}.CHAT_UPDATED").apply {
                 putExtra("sender", sender)
                 putExtra("force_refresh", forceRefresh)
@@ -596,33 +459,6 @@ class SmsScanner(private val context: Context) {
             }
             context.sendBroadcast(updateIntent)
             LogUtils.d(context, "SmsScanner", "📡 Broadcast sent for: $sender (forceRefresh=$forceRefresh)")
-        } catch (e: Exception) {
-            LogUtils.e(context, "SmsScanner", "❌ Error send broadcast", e)
-        }
-    }
-
-    /**
-     * Check if this SMS matches any stored multipart info
-     */
-    private fun checkForMultipartInfo(sms: SmsData, timestamp: Long): MultipartInfo? {
-        return try {
-            val allMultipartInfo = prefs.getAllMultipartInfo()
-
-            // Look for info matching this sender and close timestamp
-            val matching = allMultipartInfo.find { info ->
-                info.sender == sms.address &&
-                        abs(info.firstTimestamp - timestamp) < MULTIPART_DELAY // get close to timestamp inside delay
-            }
-
-            if (matching != null) {
-                LogUtils.d(context, "SmsScanner",
-                    "📦 Found matching multipart info: ${matching.partCount} parts, dummyId=${matching.dummyId}")
-            }
-
-            matching
-        } catch (e: Exception) {
-            LogUtils.e(context, "SmsScanner", "❌ Error checking multipart info", e)
-            null
         }
     }
 
@@ -630,7 +466,7 @@ class SmsScanner(private val context: Context) {
      * Check whether SMS message text already occurs in existingMessages
      */
     private fun isSmsAlreadyProcessed(sms: SmsData, existingMessages: List<ChatMessage>): Boolean {
-        return try {
+        return safeRun(TAG, context, defaultValue = false) {
             val timeWindowMillis = 10 * 1000L // ±10 seconds
             val startTime = sms.date - timeWindowMillis
             val endTime = sms.date
@@ -710,18 +546,14 @@ class SmsScanner(private val context: Context) {
             }
 
             exists
-
-        } catch (e: Exception) {
-            LogUtils.e(context, "SmsScanner", "❌ Error checking database for SMS ${sms.id}", e)
-            false
-        }
+        } ?: false
     }
 
     /**
      * Get messages in range
      */
     private fun getMessagesInTimeRange(phoneNumber: String, startTime: Long, endTime: Long): List<ChatMessage> {
-        return try {
+        return safeRun(TAG, context, defaultValue = emptyList()) {
             val chatManager = ChatManager(context)
 
             val messagesInRange = chatManager.getDBMessagesInTimeRange(phoneNumber, startTime, endTime)
@@ -730,39 +562,14 @@ class SmsScanner(private val context: Context) {
                 "📅 Query range ${Date(startTime)}-${Date(endTime)}: ${messagesInRange.size} messages")
 
             messagesInRange
-
-        } catch (e: Exception) {
-            LogUtils.e(context, "SmsScanner", "❌ Errore getting messages in range", e)
-            emptyList()
-        }
-    }
-
-    /**
-     * Get contact name
-     */
-    private fun getContactName(context: Context, phoneNumber: String): String? = try {
-        val uri = Uri.withAppendedPath(
-            ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
-            Uri.encode(phoneNumber)
-        )
-        val projection = arrayOf(ContactsContract.Contacts.DISPLAY_NAME)
-
-        context.contentResolver.query(uri, projection, null, null, null)?.use { cursor ->
-            if (cursor.moveToFirst()) {
-                val nameIndex = cursor.getColumnIndex(ContactsContract.Contacts.DISPLAY_NAME)
-                if (nameIndex >= 0) cursor.getString(nameIndex) else null
-            } else null
-        }
-    } catch (e: Exception) {
-        LogUtils.e(context, "SmsScanner", "Error search contact name", e)
-        null
+        } ?: emptyList()
     }
 
     /**
      * Send broadcast to update UI
      */
     private fun sendChatUpdateBroadcast(sender: String) {
-        try {
+        safeRun(TAG, context) {
             val updateIntent = Intent("${Constants.mainpackage}.CHAT_UPDATED").apply {
                 putExtra("sender", sender)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -771,8 +578,6 @@ class SmsScanner(private val context: Context) {
             }
             context.sendBroadcast(updateIntent)
             LogUtils.d(context, "SmsScanner", "📡 Broadcast sent for: $sender")
-        } catch (e: Exception) {
-            LogUtils.e(context, "SmsScanner", "❌ Error send broadcast", e)
         }
     }
 

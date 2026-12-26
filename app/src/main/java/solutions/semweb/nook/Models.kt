@@ -21,7 +21,7 @@ data class ChatMessage(
     val isSystemMessage: Boolean = false,
     val metadata: Map<String, String>? = null,
     val isYMessage: Boolean = false,
-    val isReplaced: Boolean = false
+    val isReplaced: Boolean = false,
 )
 
 data class ChatConversation(

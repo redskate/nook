@@ -13,6 +13,7 @@ import android.text.InputType
 import android.text.TextWatcher
 import android.view.LayoutInflater
 import android.view.View
+import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.widget.AdapterView
 import android.widget.ArrayAdapter
@@ -32,12 +33,16 @@ import solutions.semweb.nook.R
 import solutions.semweb.nook.SharedPreferencesManager
 import solutions.semweb.nook.chat.ChatActivity
 import solutions.semweb.nook.chat.ChatManager
+import solutions.semweb.nook.crypto.qr.QrKeyActivity
+import solutions.semweb.nook.safeRun
 
 /**
  * This is use from both MainActivityUtils and ChatActivity
  * that is the reason we refactored out here
  */
 object EncryptionDialogHelper {
+
+    private const val TAG = "EncryptionDialogHelper"
 
     fun showEncryptionCodingSchemesDialogForChat(
         conversation: ChatConversation,
@@ -46,27 +51,33 @@ object EncryptionDialogHelper {
         chatManager: ChatManager,
         activity: AppCompatActivity
     ) {
-        LogUtils.d(activity, "ChatManager",
-            "🔄 Conversation reloaded for dialog: " +
-                    "Encoding: ${conversation.encoding}, " +
-                    "Encryption: ${conversation.encryptionScheme}")
-
-        if (!checkAndRequestPhonePermissionIfNeeded(conversation, prefs, activity)) {
-            return
+        safeRun(TAG, activity) {
+            LogUtils.d(activity, "ChatManager",
+                "🔄 Conversation reloaded for dialog: " +
+                        "Encoding: ${conversation.encoding}, " +
+                        "Encryption: ${conversation.encryptionScheme}")
         }
 
-        val dialogView = LayoutInflater.from(activity).inflate(R.layout.dialog_encryption_encoding, null)
-        val dialog = initializeEncryptEncodingDialogUI(conversation, dialogView, activity)
+        safeRun(TAG, activity) {
+            if (!checkAndRequestPhonePermissionIfNeeded(conversation, prefs, activity)) {
+                return@safeRun
+            }
 
-        val uiElements = initializeUIElements(dialogView)
+            val dialogView = LayoutInflater.from(activity).inflate(R.layout.dialog_encryption_encoding, null)
+            val dialog = initializeEncryptEncodingDialogUI(conversation, dialogView, activity)
 
-        setupSpinners(conversation, uiElements, activity)
-        setupPasswordFields(conversation, uiElements, activity)
+            val uiElements = initializeUIElements(dialogView, activity)
 
-        setupListeners(uiElements, conversation, dialog, chatManager, prefs, activity)
+            setupSpinners(conversation, uiElements, activity)
+            setupPasswordFields(conversation, uiElements, activity)
 
-        dialog.show()
-        focusOnPasswordIfNeeded(uiElements, activity)
+            setupListeners(uiElements, conversation, dialog, chatManager, prefs, activity)
+
+            // With the keyboard open the panel gets smaller and scrolls, instead of ending up behind it
+            dialog.window?.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            dialog.show()
+            focusOnPasswordIfNeeded(uiElements, activity)
+        }
     }
 
     private fun checkAndRequestPhonePermissionIfNeeded(
@@ -74,37 +85,41 @@ object EncryptionDialogHelper {
         prefs: SharedPreferencesManager,
         activity: AppCompatActivity
     ): Boolean {
-        if (conversation.encryptionScheme == EncryptionMapper.ENCRYPTION_SISA ||
-            prefs.decodingScheme == EncryptionMapper.ENCRYPTION_SISA) {
+        return safeRun(TAG, activity, defaultValue = false) {
+            if (conversation.encryptionScheme == EncryptionMapper.ENCRYPTION_SISA ||
+                prefs.decodingScheme == EncryptionMapper.ENCRYPTION_SISA) {
 
-            // On Android 16+, no permission needed - just return true
-            if (Build.VERSION.SDK_INT >= 36) { // Android 16 API level
-                return true
-            }
+                // On Android 16+, no permission needed - just return true
+                if (Build.VERSION.SDK_INT >= 36) { // Android 16 API level
+                    return@safeRun true
+                }
 
-            // For older Android versions, check permission
-            if (ContextCompat.checkSelfPermission(
-                    activity,
-                    Manifest.permission.READ_PHONE_STATE
-                ) != PackageManager.PERMISSION_GRANTED
-            ) {
-                AlertDialog.Builder(activity)
-                    .setTitle(activity.getString(R.string.phone_state_permission_title))
-                    .setMessage(activity.getString(R.string.phone_state_permission_message))
-                    .setPositiveButton(activity.getString(R.string.grant_permission_button)) { _, _ ->
-                        CryptoManager.requestPhoneStatePermission(activity)
-                        Handler(Looper.getMainLooper()).postDelayed({
-                            // Reload dialog after having asked for permissions
-                        }, 1000)
-                    }
-                    .setNegativeButton(activity.getString(R.string.cancel)) { dialog, _ ->
-                        dialog.dismiss()
-                    }
-                    .show()
-                return false
+                // For older Android versions, check permission
+                if (ContextCompat.checkSelfPermission(
+                        activity,
+                        Manifest.permission.READ_PHONE_STATE
+                    ) != PackageManager.PERMISSION_GRANTED
+                ) {
+                    AlertDialog.Builder(activity)
+                        .setTitle(activity.getString(R.string.phone_state_permission_title))
+                        .setMessage(activity.getString(R.string.phone_state_permission_message))
+                        .setPositiveButton(activity.getString(R.string.grant_permission_button)) { _, _ ->
+                            safeRun(TAG, activity) {
+                                CryptoManager.requestPhoneStatePermission(activity)
+                                Handler(Looper.getMainLooper()).postDelayed({
+                                    // Reload dialog after having asked for permissions
+                                }, 1000)
+                            }
+                        }
+                        .setNegativeButton(activity.getString(R.string.cancel)) { dialog, _ ->
+                            dialog.dismiss()
+                        }
+                        .show()
+                    return@safeRun false
+                }
             }
+            return@safeRun true
         }
-        return true
     }
 
     private fun initializeEncryptEncodingDialogUI(
@@ -112,38 +127,43 @@ object EncryptionDialogHelper {
         dialogView: View,
         activity: AppCompatActivity
     ): AlertDialog {
-        return AlertDialog.Builder(activity)
-            .setTitle(activity.getString(
-                R.string.encryption_for_contact,
-                conversation.contactName ?: conversation.phoneNumber))
-            .setView(dialogView)
-            .setPositiveButton(activity.getString(R.string.save), null)  // null listener, we'll set it later
-            .setNegativeButton(activity.getString(R.string.cancel)) { dialog, _ ->
-                dialog.dismiss()
-            }
-            .setNeutralButton(activity.getString(R.string.default_button)) { dialog, _ ->
-                // Use the activity as Context
-                MainActivity.Companion.resetConversationToDefault(activity, conversation) {
-                // Refresh UI after reset
-                // We need to refresh the dialog or close it
-                dialog.dismiss()
-                // Optionally show the dialog again with default values
-                /* do not show it - values set!
-                showEncryptionCodingSchemesDialogForChat(
-                    conversation = conversation,
-                    view = dialogView,
-                    prefs = SharedPreferencesManager.Companion.getInstance(activity),
-                    chatManager = ChatManager(activity),
-                    activity = activity
-                )
-                    */
+        return safeRun(TAG, activity, defaultValue=null) {
+            AlertDialog.Builder(activity)
+                .setTitle(activity.getString(
+                    R.string.encryption_for_contact,
+                    conversation.contactName ?: conversation.phoneNumber))
+                .setView(dialogView)
+                .setPositiveButton(activity.getString(R.string.save), null)  // null listener, we'll set it later
+                .setNegativeButton(activity.getString(R.string.cancel)) { dialog, _ ->
+                    dialog.dismiss()
                 }
-            }
-            .create()
+                .setNeutralButton(activity.getString(R.string.default_button)) { dialog, _ ->
+                    // Use the activity as Context
+                    safeRun(TAG, activity) {
+                        MainActivity.Companion.resetConversationToDefault(activity, conversation) {
+                            // Refresh UI after reset
+                            // We need to refresh the dialog or close it
+                            dialog.dismiss()
+                            // Optionally show the dialog again with default values
+                            /* do not show it - values set!
+                            showEncryptionCodingSchemesDialogForChat(
+                                conversation = conversation,
+                                view = dialogView,
+                                prefs = SharedPreferencesManager.Companion.getInstance(activity),
+                                chatManager = ChatManager(activity),
+                                activity = activity
+                            )
+                                */
+                        }
+                    }
+                }
+                .create()
+        } ?: AlertDialog.Builder(activity).create()
     }
 
     private data class EncryptionDialogUIElements(
         val dialogView: View,
+        val qrKeyBtn: ImageButton,
         val encodingSpinner: Spinner,
         val encryptionSpinner: Spinner,
         val encodingPasswordContainer: LinearLayout,
@@ -158,22 +178,25 @@ object EncryptionDialogHelper {
         val encryptionGenerateAutoBtn: ImageButton
     )
 
-    private fun initializeUIElements(dialogView: View): EncryptionDialogUIElements {
-        return EncryptionDialogUIElements(
-            dialogView = dialogView,
-            encodingSpinner = dialogView.findViewById(R.id.encoding_spinner),
-            encryptionSpinner = dialogView.findViewById(R.id.encryption_spinner),
-            encodingPasswordContainer = dialogView.findViewById(R.id.encoding_password_container),
-            encodingPasswordInput = dialogView.findViewById(R.id.encoding_password_input),
-            encodingPasswordInfo = dialogView.findViewById(R.id.encoding_password_info),
-            encodingTogglePasswordBtn = dialogView.findViewById(R.id.encoding_toggle_password_btn),
-            encodingGenerateAutoBtn = dialogView.findViewById(R.id.encoding_generate_auto_btn),
-            encryptionPasswordContainer = dialogView.findViewById(R.id.encryption_password_container),
-            encryptionPasswordInput = dialogView.findViewById(R.id.encryption_password_input),
-            encryptionPasswordInfo = dialogView.findViewById(R.id.encryption_password_info),
-            encryptionTogglePasswordBtn = dialogView.findViewById(R.id.encryption_toggle_password_btn),
-            encryptionGenerateAutoBtn = dialogView.findViewById(R.id.encryption_generate_auto_btn)
-        )
+    private fun initializeUIElements(dialogView: View, activity: AppCompatActivity): EncryptionDialogUIElements {
+        return safeRun(TAG, activity, defaultValue=null) {
+            EncryptionDialogUIElements(
+                dialogView = dialogView,
+                qrKeyBtn = dialogView.findViewById(R.id.qr_key_btn),
+                encodingSpinner = dialogView.findViewById(R.id.encoding_spinner),
+                encryptionSpinner = dialogView.findViewById(R.id.encryption_spinner),
+                encodingPasswordContainer = dialogView.findViewById(R.id.encoding_password_container),
+                encodingPasswordInput = dialogView.findViewById(R.id.encoding_password_input),
+                encodingPasswordInfo = dialogView.findViewById(R.id.encoding_password_info),
+                encodingTogglePasswordBtn = dialogView.findViewById(R.id.encoding_toggle_password_btn),
+                encodingGenerateAutoBtn = dialogView.findViewById(R.id.encoding_generate_auto_btn),
+                encryptionPasswordContainer = dialogView.findViewById(R.id.encryption_password_container),
+                encryptionPasswordInput = dialogView.findViewById(R.id.encryption_password_input),
+                encryptionPasswordInfo = dialogView.findViewById(R.id.encryption_password_info),
+                encryptionTogglePasswordBtn = dialogView.findViewById(R.id.encryption_toggle_password_btn),
+                encryptionGenerateAutoBtn = dialogView.findViewById(R.id.encryption_generate_auto_btn)
+            )
+        } ?: throw IllegalStateException("Failed to initialize UI elements")
     }
 
     private fun setupSpinners(
@@ -181,29 +204,31 @@ object EncryptionDialogHelper {
         ui: EncryptionDialogUIElements,
         activity: AppCompatActivity
     ) {
-        val encodingAdapter = ArrayAdapter(
-            activity, android.R.layout.simple_spinner_item,
-            EncryptionMapper.encodingSchemes
-        )
-        encodingAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-        ui.encodingSpinner.adapter = encodingAdapter
+        safeRun(TAG, activity) {
+            val encodingAdapter = ArrayAdapter(
+                activity, android.R.layout.simple_spinner_item,
+                EncryptionMapper.encodingSchemes
+            )
+            encodingAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+            ui.encodingSpinner.adapter = encodingAdapter
 
-        val encryptionAdapter = ArrayAdapter(
-            activity, android.R.layout.simple_spinner_item,
-            EncryptionMapper.encryptionSchemes
-        )
-        encryptionAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
-        ui.encryptionSpinner.adapter = encryptionAdapter
+            val encryptionAdapter = ArrayAdapter(
+                activity, android.R.layout.simple_spinner_item,
+                EncryptionMapper.encryptionSchemes
+            )
+            encryptionAdapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+            ui.encryptionSpinner.adapter = encryptionAdapter
 
-        val encodingIndex = EncryptionMapper.encodingValues.indexOfFirst { it == conversation.encoding }
-            .coerceAtLeast(0)
-        val encryptionIndex = EncryptionMapper.encryptionValues.indexOfFirst { it == conversation.encryptionScheme }
-            .coerceAtLeast(0)
+            val encodingIndex = EncryptionMapper.encodingValues.indexOfFirst { it == conversation.encoding }
+                .coerceAtLeast(0)
+            val encryptionIndex = EncryptionMapper.encryptionValues.indexOfFirst { it == conversation.encryptionScheme }
+                .coerceAtLeast(0)
 
-        ui.encodingSpinner.setSelection(encodingIndex)
-        ui.encryptionSpinner.setSelection(encryptionIndex)
+            ui.encodingSpinner.setSelection(encodingIndex)
+            ui.encryptionSpinner.setSelection(encryptionIndex)
 
-        updateEncodingPasswordVisibility(encodingIndex, ui, activity)
+            updateEncodingPasswordVisibility(encodingIndex, ui, activity)
+        }
     }
 
     private fun setupPasswordFields(
@@ -211,41 +236,42 @@ object EncryptionDialogHelper {
         ui: EncryptionDialogUIElements,
         activity: AppCompatActivity
     ) {
-        LogUtils.d(activity, "ChatManager",
-            "📝 Setup password fields per conversazione:" +
-                    "\n  Phone: ${conversation.phoneNumber}" +
-                    "\n  Encoding: ${conversation.encoding}" +
-                    "\n  EncodingPassword: ${if (conversation.encodingPassword.isNullOrEmpty()) "EMPTY" else "SET"}" +
-                    "\n  EncryptionScheme: ${conversation.encryptionScheme}")
+        safeRun(TAG, activity) {
+            LogUtils.d(activity, "ChatManager",
+                "📝 Setup password fields per conversazione:" +
+                        "\n  Phone: ${conversation.phoneNumber}" +
+                        "\n  Encoding: ${conversation.encoding}" +
+                        "\n  EncodingPassword: ${if (conversation.encodingPassword.isNullOrEmpty()) "EMPTY" else "SET"}" +
+                        "\n  EncryptionScheme: ${conversation.encryptionScheme}")
 
-        val savedPassword = CryptoManager.getSavedPasswordForChat(activity, conversation.phoneNumber)
+            val savedPassword = CryptoManager.getSavedPasswordForChat(activity, conversation.phoneNumber)
 
-        if (savedPassword.isEmpty() && conversation.encryptionScheme == EncryptionMapper.ENCRYPTION_SISA) {
-            val autoPassword = CryptoManager.generateAutoPassword(activity, conversation.phoneNumber)
-            ui.encryptionPasswordInput.setText(autoPassword)
-            LogUtils.d(activity, "ChatManager", "🔑 SiSa Password generated automatically")
-        } else if (savedPassword.isNotEmpty()) {
-            ui.encryptionPasswordInput.setText(savedPassword)
-            LogUtils.d(activity, "ChatManager", "🔑 SiSa Password recovered: ${savedPassword.take(5)}...")
-        } else {
-            ui.encryptionPasswordInput.setText("")
+            if (savedPassword.isEmpty() && conversation.encryptionScheme == EncryptionMapper.ENCRYPTION_SISA) {
+                // Never propose the guessable phone-number password by itself: the user must choose
+                ui.encryptionPasswordInput.setText("")
+            } else if (savedPassword.isNotEmpty()) {
+                ui.encryptionPasswordInput.setText(savedPassword)
+                LogUtils.d(activity, "ChatManager", "🔑 SiSa Password recovered")
+            } else {
+                ui.encryptionPasswordInput.setText("")
+            }
+
+            val savedEncoding = conversation.encoding
+            val savedEncodingPassword = conversation.encodingPassword
+
+            val encodingIndex = EncryptionMapper.encodingValues.indexOfFirst { it == savedEncoding }
+                .coerceAtLeast(0)
+            ui.encodingSpinner.setSelection(encodingIndex)
+
+            ui.encodingPasswordInput.setText(savedEncodingPassword)
+
+            LogUtils.d(activity, "ChatManager",
+                "📊 Selected Encoding: $savedEncoding (index: $encodingIndex)" +
+                        "\n  Password encoding: ${if (savedEncodingPassword.isEmpty()) "empty" else "set"}")
+
+            updateEncodingPasswordVisibility(encodingIndex, ui, activity)
+            updateEncryptionPasswordVisibility(ui.encryptionSpinner.selectedItemPosition, ui)
         }
-
-        val savedEncoding = conversation.encoding
-        val savedEncodingPassword = conversation.encodingPassword
-
-        val encodingIndex = EncryptionMapper.encodingValues.indexOfFirst { it == savedEncoding }
-            .coerceAtLeast(0)
-        ui.encodingSpinner.setSelection(encodingIndex)
-
-        ui.encodingPasswordInput.setText(savedEncodingPassword)
-
-        LogUtils.d(activity, "ChatManager",
-            "📊 Selected Encoding: $savedEncoding (index: $encodingIndex)" +
-                    "\n  Password encoding: ${if (savedEncodingPassword.isEmpty()) "empty" else "set"}")
-
-        updateEncodingPasswordVisibility(encodingIndex, ui, activity)
-        updateEncryptionPasswordVisibility(ui.encryptionSpinner.selectedItemPosition, ui)
     }
 
     private fun setupListeners(
@@ -258,51 +284,78 @@ object EncryptionDialogHelper {
     ) {
         var permessitelefonomancanti = false
 
-        ui.encodingSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                updateEncodingPasswordVisibility(position, ui, activity)
+        safeRun(TAG, activity) {
+            ui.encodingSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    safeRun(TAG, activity) {
+                        updateEncodingPasswordVisibility(position, ui, activity)
+                    }
+                }
+                override fun onNothingSelected(parent: AdapterView<*>?) {}
             }
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
-        }
 
-        ui.encryptionSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                updateEncryptionPasswordVisibility(position, ui)
+            ui.encryptionSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    safeRun(TAG, activity) {
+                        updateEncryptionPasswordVisibility(position, ui)
+                    }
+                }
+                override fun onNothingSelected(parent: AdapterView<*>?) {}
             }
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
-        }
 
-        setupPasswordToggleListener(
-            ui.encodingPasswordInput,
-            ui.encodingTogglePasswordBtn,
-            activity
-        )
-
-        setupPasswordToggleListener(
-            ui.encryptionPasswordInput,
-            ui.encryptionTogglePasswordBtn,
-            activity
-        )
-
-        ui.encodingGenerateAutoBtn.setOnClickListener {
-            onEncodingGeneratePasswordClicked(ui, activity)
-        }
-
-        ui.encryptionGenerateAutoBtn.setOnClickListener {
-            onEncryptionGeneratePasswordClicked(ui, conversation, activity) {
-                permessitelefonomancanti = true
-            }
-        }
-
-        dialog.setOnShowListener {
-            setupSaveButton(
-                dialog,
-                ui,
-                conversation,
-                chatManager,
-                activity,
-                permessitelefonomancanti
+            setupPasswordToggleListener(
+                ui.encodingPasswordInput,
+                ui.encodingTogglePasswordBtn,
+                activity
             )
+
+            setupPasswordToggleListener(
+                ui.encryptionPasswordInput,
+                ui.encryptionTogglePasswordBtn,
+                activity
+            )
+
+            ui.encodingGenerateAutoBtn.setOnClickListener {
+                safeRun(TAG, activity) {
+                    onEncodingGeneratePasswordClicked(ui, activity)
+                }
+            }
+
+            // How to exchange the key: on request, because the panel has no room to spare with big fonts
+            ui.encryptionPasswordInfo.setOnClickListener {
+                safeRun(TAG, activity) {
+                    AlertDialog.Builder(activity)
+                        .setTitle(R.string.key_advice_title)
+                        .setMessage(R.string.key_advice_text)
+                        .setPositiveButton(android.R.string.ok, null)
+                        .show()
+                }
+            }
+
+            ui.qrKeyBtn.setOnClickListener {
+                safeRun(TAG, activity) { chooseQrKey(ui, conversation, dialog, activity) }
+            }
+
+            ui.encryptionGenerateAutoBtn.setOnClickListener {
+                safeRun(TAG, activity) {
+                    onEncryptionGeneratePasswordClicked(ui, conversation, dialog, activity) {
+                        permessitelefonomancanti = true
+                    }
+                }
+            }
+
+            dialog.setOnShowListener {
+                safeRun(TAG, activity) {
+                    setupSaveButton(
+                        dialog,
+                        ui,
+                        conversation,
+                        chatManager,
+                        activity,
+                        permessitelefonomancanti
+                    )
+                }
+            }
         }
     }
 
@@ -311,21 +364,23 @@ object EncryptionDialogHelper {
         ui: EncryptionDialogUIElements,
         activity: AppCompatActivity
     ) {
-        val isTextEncoding = EncryptionMapper.encodingValues[encodingPosition] == EncryptionMapper.ENCODING_PLAIN
+        safeRun(TAG, activity) {
+            val isTextEncoding = EncryptionMapper.encodingValues[encodingPosition] == EncryptionMapper.ENCODING_PLAIN
 
-        val visibility = if (isTextEncoding) View.GONE else View.VISIBLE
-        ui.encodingPasswordContainer.visibility = visibility
-        ui.encodingPasswordInfo.visibility = visibility
-        ui.encodingTogglePasswordBtn.visibility = visibility
-        ui.encodingGenerateAutoBtn.visibility = visibility
+            val visibility = if (isTextEncoding) View.GONE else View.VISIBLE
+            ui.encodingPasswordContainer.visibility = visibility
+            ui.encodingPasswordInfo.visibility = visibility
+            ui.encodingTogglePasswordBtn.visibility = visibility
+            ui.encodingGenerateAutoBtn.visibility = visibility
 
-        if (!isTextEncoding) {
-            val selectedEncoding = EncryptionMapper.encodingValues[encodingPosition]
-            ui.encodingPasswordInfo.text = activity.getString(
-                R.string.encoding_password_info,
-                selectedEncoding,
-                EncryptionMapper.MINENCODINGPWLEN
-            )
+            if (!isTextEncoding) {
+                val selectedEncoding = EncryptionMapper.encodingValues[encodingPosition]
+                ui.encodingPasswordInfo.text = activity.getString(
+                    R.string.encoding_password_info,
+                    selectedEncoding,
+                    EncryptionMapper.MINENCODINGPWLEN
+                )
+            }
         }
     }
 
@@ -333,12 +388,14 @@ object EncryptionDialogHelper {
         encryptionPosition: Int,
         ui: EncryptionDialogUIElements
     ) {
-        val isSisa = encryptionPosition == 0
-        val visibility = if (isSisa) View.VISIBLE else View.GONE
-        ui.encryptionPasswordContainer.visibility = visibility
-        ui.encryptionPasswordInfo.visibility = visibility
-        ui.encryptionTogglePasswordBtn.visibility = visibility
-        ui.encryptionGenerateAutoBtn.visibility = visibility
+        safeRun(TAG) {
+            val isSisa = encryptionPosition == 0
+            val visibility = if (isSisa) View.VISIBLE else View.GONE
+            ui.encryptionPasswordContainer.visibility = visibility
+            ui.encryptionPasswordInfo.visibility = visibility
+            ui.encryptionTogglePasswordBtn.visibility = visibility
+            ui.encryptionGenerateAutoBtn.visibility = visibility
+        }
     }
 
     private fun setupPasswordToggleListener(
@@ -346,34 +403,38 @@ object EncryptionDialogHelper {
         toggleButton: ImageButton,
         activity: AppCompatActivity
     ) {
-        var isPasswordVisible = false
+        safeRun(TAG, activity) {
+            var isPasswordVisible = false
 
-        passwordInput.inputType = InputType.TYPE_CLASS_TEXT or
-                InputType.TYPE_TEXT_VARIATION_PASSWORD or
-                InputType.TYPE_TEXT_FLAG_MULTI_LINE
+            passwordInput.inputType = InputType.TYPE_CLASS_TEXT or
+                    InputType.TYPE_TEXT_VARIATION_PASSWORD or
+                    InputType.TYPE_TEXT_FLAG_MULTI_LINE
 
-        // Start with closed lock
-        toggleButton.setImageResource(R.drawable.ic_lock_closed)
+            // Start with closed lock
+            toggleButton.setImageResource(R.drawable.ic_lock_closed)
 
-        toggleButton.setOnClickListener {
-            isPasswordVisible = !isPasswordVisible
+            toggleButton.setOnClickListener {
+                safeRun(TAG, activity) {
+                    isPasswordVisible = !isPasswordVisible
 
-            passwordInput.inputType = if (isPasswordVisible) {
-                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
-            } else {
-                InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD or
-                        InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                    passwordInput.inputType = if (isPasswordVisible) {
+                        InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                    } else {
+                        InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD or
+                                InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                    }
+
+                    passwordInput.setSelection(passwordInput.text.length)
+
+                    // Closed lock when hidden, open lock when visible
+                    val iconRes = if (isPasswordVisible)
+                        R.drawable.ic_lock_open
+                    else
+                        R.drawable.ic_lock_closed
+
+                    toggleButton.setImageResource(iconRes)
+                }
             }
-
-            passwordInput.setSelection(passwordInput.text.length)
-
-            // Closed lock when hidden, open lock when visible
-            val iconRes = if (isPasswordVisible)
-                R.drawable.ic_lock_open
-            else
-                R.drawable.ic_lock_closed
-
-            toggleButton.setImageResource(iconRes)
         }
     }
 
@@ -381,37 +442,126 @@ object EncryptionDialogHelper {
         ui: EncryptionDialogUIElements,
         activity: AppCompatActivity
     ) {
-        val generatedPassword = CryptoManager.generateSimplePassword()
-        ui.encodingPasswordInput.setText(generatedPassword)
-        ui.encodingPasswordInput.setSelection(generatedPassword.length)
+        safeRun(TAG, activity) {
+            val generatedPassword = WordPasswordGenerator.generate(activity, WordPasswordGenerator.ENCODING_WORDS)
+            ui.encodingPasswordInput.setText(generatedPassword)
+            ui.encodingPasswordInput.setSelection(generatedPassword.length)
+            revealPassword(ui.encodingPasswordInput, ui.encodingTogglePasswordBtn)
 
-        MainActivity.Companion.showToast(activity.getString(R.string.encoding_password_generated), false, activity)
+            MainActivity.Companion.showToast(activity.getString(R.string.encoding_password_generated), false, activity)
 
-        ui.encodingPasswordInput.requestFocus()
-        val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-        imm.showSoftInput(ui.encodingPasswordInput, InputMethodManager.SHOW_IMPLICIT)
+            ui.encodingPasswordInput.requestFocus()
+            val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            imm.showSoftInput(ui.encodingPasswordInput, InputMethodManager.SHOW_IMPLICIT)
+        }
+    }
+
+    /** Shows a generated password, so that it can be read out to the partner */
+    private fun revealPassword(input: EditText, toggleButton: ImageButton) {
+        if (input.inputType and InputType.TYPE_TEXT_VARIATION_PASSWORD != 0) {
+            toggleButton.performClick()
+        }
     }
 
     private fun onEncryptionGeneratePasswordClicked(
         ui: EncryptionDialogUIElements,
         conversation: ChatConversation,
+        panel: AlertDialog,
         activity: AppCompatActivity,
         onPermissionMissing: () -> Unit
     ) {
-        CryptoManager.showPasswordWarningDialog(activity) {
-            val autoPassword = CryptoManager.generateAutoPassword(activity, conversation.phoneNumber)
-            ui.encryptionPasswordInput.setText(autoPassword)
-            ui.encryptionPasswordInput.setSelection(autoPassword.length)
+        safeRun(TAG, activity) {
+            val options = arrayOf(
+                activity.getString(R.string.password_generator_qr),
+                activity.getString(R.string.password_generator_words),
+                activity.getString(R.string.password_generator_phone_numbers)
+            )
+            AlertDialog.Builder(activity)
+                .setTitle(R.string.password_generator_title)
+                .setItems(options) { _, which ->
+                    when (which) {
+                        0 -> chooseQrKey(ui, conversation, panel, activity)
+                        1 -> generateWordPassword(ui, activity)
+                        else -> generatePhoneNumberPassword(ui, conversation, activity, onPermissionMissing)
+                    }
+                }
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+        }
+    }
 
-            if (autoPassword.isEmpty()) {
-                onPermissionMissing()
-            } else {
-                MainActivity.Companion.showToast(activity.getString(R.string.auto_password_generated), false, activity)
+    /** Both passwords made by the phone, and handed over with a QR code. Confirmed there, they are saved at once. */
+    private fun chooseQrKey(
+        ui: EncryptionDialogUIElements,
+        conversation: ChatConversation,
+        panel: AlertDialog,
+        activity: AppCompatActivity
+    ) {
+        safeRun(TAG, activity) {
+            val buttons = activity.layoutInflater.inflate(R.layout.dialog_qr_choice, null)
+            val question = AlertDialog.Builder(activity)
+                .setTitle(R.string.qr_key_choose)
+                .setMessage(R.string.qr_key_choose_info)
+                .setView(buttons)
+                .setNegativeButton(R.string.cancel, null)
+                .show()
+
+            fun open(show: Boolean) = safeRun(TAG, activity) {
+                question.dismiss()
+                QrKeyActivity.start(
+                    activity,
+                    conversation.contactName ?: conversation.phoneNumber,
+                    show = show,
+                    encoding = EncryptionMapper.encodingValues[ui.encodingSpinner.selectedItemPosition]
+                ) { key ->
+                    safeRun(TAG, activity) {
+                        ui.encryptionSpinner.setSelection(EncryptionMapper.encryptionValues.indexOf(EncryptionMapper.ENCRYPTION_SISA))
+                        ui.encodingSpinner.setSelection(EncryptionMapper.encodingValues.indexOf(key.encoding))
+                        ui.encodingPasswordInput.setText(key.encodingPassword)
+                        ui.encryptionPasswordInput.setText(key.password)
+                        panel.getButton(AlertDialog.BUTTON_POSITIVE)?.performClick()
+                    }
+                }
             }
+            buttons.findViewById<View>(R.id.qr_choice_show).setOnClickListener { open(show = true) }
+            buttons.findViewById<View>(R.id.qr_choice_scan).setOnClickListener { open(show = false) }
+        }
+    }
 
-            ui.encryptionPasswordInput.requestFocus()
-            val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-            imm.showSoftInput(ui.encryptionPasswordInput, InputMethodManager.SHOW_IMPLICIT)
+    private fun generateWordPassword(ui: EncryptionDialogUIElements, activity: AppCompatActivity) {
+        safeRun(TAG, activity) {
+            val password = WordPasswordGenerator.generate(activity, WordPasswordGenerator.ENCRYPTION_WORDS)
+            ui.encryptionPasswordInput.setText(password)
+            ui.encryptionPasswordInput.setSelection(password.length)
+            revealPassword(ui.encryptionPasswordInput, ui.encryptionTogglePasswordBtn)
+            MainActivity.Companion.showToast(activity.getString(R.string.password_words_generated), false, activity)
+        }
+    }
+
+    private fun generatePhoneNumberPassword(
+        ui: EncryptionDialogUIElements,
+        conversation: ChatConversation,
+        activity: AppCompatActivity,
+        onPermissionMissing: () -> Unit
+    ) {
+        safeRun(TAG, activity) {
+            CryptoManager.showPasswordWarningDialog(activity) {
+                safeRun(TAG, activity) {
+                    val autoPassword = CryptoManager.generateAutoPassword(activity, conversation.phoneNumber)
+                    ui.encryptionPasswordInput.setText(autoPassword)
+                    ui.encryptionPasswordInput.setSelection(autoPassword.length)
+
+                    if (autoPassword.isEmpty()) {
+                        onPermissionMissing()
+                    } else {
+                        MainActivity.Companion.showToast(activity.getString(R.string.auto_password_generated), false, activity)
+                    }
+
+                    ui.encryptionPasswordInput.requestFocus()
+                    val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                    imm.showSoftInput(ui.encryptionPasswordInput, InputMethodManager.SHOW_IMPLICIT)
+                }
+            }
         }
     }
 
@@ -423,48 +573,58 @@ object EncryptionDialogHelper {
         activity: AppCompatActivity,
         missingTelephonePermissions: Boolean
     ) {
-        val positiveButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
-        positiveButton.text = activity.getString(R.string.save)
+        safeRun(TAG, activity) {
+            val positiveButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            positiveButton.text = activity.getString(R.string.save)
 
-        val validationTextWatcher = object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
-            override fun afterTextChanged(s: Editable?) {
-                validateInputs(positiveButton, ui)
+            val validationTextWatcher = object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    safeRun(TAG, activity) {
+                        validateInputs(positiveButton, ui)
+                    }
+                }
             }
-        }
 
-        ui.encodingPasswordInput.addTextChangedListener(validationTextWatcher)
-        ui.encryptionPasswordInput.addTextChangedListener(validationTextWatcher)
+            ui.encodingPasswordInput.addTextChangedListener(validationTextWatcher)
+            ui.encryptionPasswordInput.addTextChangedListener(validationTextWatcher)
 
-        ui.encodingSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                updateEncodingPasswordVisibility(position, ui, activity)
-                validateInputs(positiveButton, ui)
+            ui.encodingSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    safeRun(TAG, activity) {
+                        updateEncodingPasswordVisibility(position, ui, activity)
+                        validateInputs(positiveButton, ui)
+                    }
+                }
+                override fun onNothingSelected(parent: AdapterView<*>?) {}
             }
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
-        }
 
-        ui.encryptionSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
-            override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
-                updateEncryptionPasswordVisibility(position, ui)
-                validateInputs(positiveButton, ui)
+            ui.encryptionSpinner.onItemSelectedListener = object : AdapterView.OnItemSelectedListener {
+                override fun onItemSelected(parent: AdapterView<*>?, view: View?, position: Int, id: Long) {
+                    safeRun(TAG, activity) {
+                        updateEncryptionPasswordVisibility(position, ui)
+                        validateInputs(positiveButton, ui)
+                    }
+                }
+                override fun onNothingSelected(parent: AdapterView<*>?) {}
             }
-            override fun onNothingSelected(parent: AdapterView<*>?) {}
-        }
 
-        positiveButton.setOnClickListener {
-            onEncSaveButtonClicked(
-                ui,
-                conversation,
-                chatManager,
-                activity,
-                missingTelephonePermissions,
-                dialog
-            )
-        }
+            positiveButton.setOnClickListener {
+                safeRun(TAG, activity) {
+                    onEncSaveButtonClicked(
+                        ui,
+                        conversation,
+                        chatManager,
+                        activity,
+                        missingTelephonePermissions,
+                        dialog
+                    )
+                }
+            }
 
-        validateInputs(positiveButton, ui)
+            validateInputs(positiveButton, ui)
+        }
     }
 
     private fun onEncSaveButtonClicked(
@@ -475,48 +635,50 @@ object EncryptionDialogHelper {
         missingTelephonePermissions: Boolean,
         dialog: AlertDialog
     ) {
-        val selectedEncoding = EncryptionMapper.encodingValues[ui.encodingSpinner.selectedItemPosition]
-        val selectedEncryption = EncryptionMapper.encryptionValues[ui.encryptionSpinner.selectedItemPosition]
+        safeRun(TAG, activity) {
+            val selectedEncoding = EncryptionMapper.encodingValues[ui.encodingSpinner.selectedItemPosition]
+            val selectedEncryption = EncryptionMapper.encryptionValues[ui.encryptionSpinner.selectedItemPosition]
 
-        var encryptionPassword = ""
-        var encodingPassword = ""
+            var encryptionPassword = ""
+            var encodingPassword = ""
 
-        if (selectedEncryption == EncryptionMapper.ENCRYPTION_SISA) {
-            encryptionPassword = ui.encryptionPasswordInput.text.toString().trim()
+            if (selectedEncryption == EncryptionMapper.ENCRYPTION_SISA) {
+                encryptionPassword = WordPasswordGenerator.normalize(activity, ui.encryptionPasswordInput.text.toString().trim())
 
-            if (!missingTelephonePermissions && encryptionPassword.isEmpty()) {
-                encryptionPassword = CryptoManager.generateAutoPassword(activity, conversation.phoneNumber)
-                LogUtils.d(activity, "MainActivity",
-                    "SiSa password automatically generated: ${encryptionPassword.take(6)}...")
+                if (!missingTelephonePermissions && encryptionPassword.isEmpty()) {
+                    encryptionPassword = CryptoManager.generateAutoPassword(activity, conversation.phoneNumber)
+                    LogUtils.d(activity, "MainActivity",
+                        "SiSa password automatically generated")
+                }
             }
-        }
 
-        val isTextEncoding = selectedEncoding == EncryptionMapper.ENCODING_PLAIN
-        if (!isTextEncoding) {
-            encodingPassword = ui.encodingPasswordInput.text.toString().trim()
-            val minLength = EncryptionMapper.MINENCODINGPWLEN
+            val isTextEncoding = selectedEncoding == EncryptionMapper.ENCODING_PLAIN
+            if (!isTextEncoding) {
+                encodingPassword = WordPasswordGenerator.normalize(activity, ui.encodingPasswordInput.text.toString().trim())
+                val minLength = EncryptionMapper.MINENCODINGPWLEN
 
-            if (encodingPassword.length < minLength) {
-                MainActivity.Companion.showToast(
-                    activity.getString(R.string.encoding_password_too_short, minLength),
-                    true,
-                    activity
-                )
-                return
+                if (encodingPassword.length < minLength) {
+                    MainActivity.Companion.showToast(
+                        activity.getString(R.string.encoding_password_too_short, minLength),
+                        true,
+                        activity
+                    )
+                    return@safeRun
+                }
             }
+
+            saveEncryptionEncodingConfiguration(
+                selectedEncryption,
+                selectedEncoding,
+                encryptionPassword,
+                encodingPassword,
+                conversation,
+                chatManager,
+                activity
+            )
+
+            dialog.dismiss()
         }
-
-        saveEncryptionEncodingConfiguration(
-            selectedEncryption,
-            selectedEncoding,
-            encryptionPassword,
-            encodingPassword,
-            conversation,
-            chatManager,
-            activity
-        )
-
-        dialog.dismiss()
     }
 
     private fun saveEncryptionEncodingConfiguration(
@@ -528,7 +690,7 @@ object EncryptionDialogHelper {
         chatManager: ChatManager,
         activity: AppCompatActivity
     ) {
-        try {
+        safeRun(TAG, activity) {
             if (selectedEncryption == EncryptionMapper.ENCRYPTION_SISA) {
                 CryptoManager.saveEncryptionAndPasswordData(
                     activity,
@@ -563,61 +725,63 @@ object EncryptionDialogHelper {
             // Directly update the ChatActivity's toolbar if it's the current activity
             if (activity is ChatActivity) {
                 activity.runOnUiThread {
-                    activity.updateToolbarColor()
-                    LogUtils.d(activity, "EncryptionDialogHelper", "🎨 Toolbar color updated directly")
+                    safeRun(TAG, activity) {
+                        activity.updateToolbarColor()
+                        LogUtils.d(activity, "EncryptionDialogHelper", "🎨 Toolbar color updated directly")
+                    }
                 }
             } else {
                 // Fallback to broadcast if not ChatActivity
                 val intent = Intent("${Constants.mainpackage}.CHAT_UPDATED")
                 activity.sendBroadcast(intent)
             }
-
-        } catch (e: Exception) {
-            LogUtils.e(activity, "ChatManager", "❌ Error saving configuration", e)
-            MainActivity.Companion.showToast(activity.getString(R.string.errorsavingkconfig, e.message), true, activity)
         }
     }
 
     private fun getEncodingMessage(encoding: String, activity: AppCompatActivity): String {
-        return when (encoding) {
-            EncryptionMapper.ENCODING_BASE32 -> activity.getString(R.string.base32_encoding_configured)
-            EncryptionMapper.ENCODING_BASE64 -> activity.getString(R.string.base64_encoding_configured)
-            EncryptionMapper.ENCODING_BASE256 -> activity.getString(R.string.base256_encoding_configured)
-            EncryptionMapper.ENCODING_PLAIN -> activity.getString(R.string.plain_text_set)
-            else -> activity.getString(R.string.encoding_set, encoding)
-        }
+        return safeRun(TAG, activity, defaultValue=null) {
+            when (encoding) {
+                EncryptionMapper.ENCODING_BASE32 -> activity.getString(R.string.base32_encoding_configured)
+                EncryptionMapper.ENCODING_BASE64 -> activity.getString(R.string.base64_encoding_configured)
+                EncryptionMapper.ENCODING_BASE256 -> activity.getString(R.string.base256_encoding_configured)
+                EncryptionMapper.ENCODING_PLAIN -> activity.getString(R.string.plain_text_set)
+                else -> activity.getString(R.string.encoding_set, encoding)
+            }
+        } ?: ""
     }
 
     private fun validateInputs(
         positiveButton: Button,
         ui: EncryptionDialogUIElements
     ) {
-        val selectedEncoding = EncryptionMapper.encodingValues[ui.encodingSpinner.selectedItemPosition]
-        val selectedEncryption = EncryptionMapper.encryptionValues[ui.encryptionSpinner.selectedItemPosition]
+        safeRun(TAG) {
+            val selectedEncoding = EncryptionMapper.encodingValues[ui.encodingSpinner.selectedItemPosition]
+            val selectedEncryption = EncryptionMapper.encryptionValues[ui.encryptionSpinner.selectedItemPosition]
 
-        val encodingPassword = ui.encodingPasswordInput.text.toString().trim()
-        val encryptionPassword = ui.encryptionPasswordInput.text.toString().trim()
+            val encodingPassword = ui.encodingPasswordInput.text.toString().trim()
+            val encryptionPassword = ui.encryptionPasswordInput.text.toString().trim()
 
-        val isTextEncoding = selectedEncoding == EncryptionMapper.ENCODING_PLAIN
-        val isSisaSelected = selectedEncryption == EncryptionMapper.ENCRYPTION_SISA
+            val isTextEncoding = selectedEncoding == EncryptionMapper.ENCODING_PLAIN
+            val isSisaSelected = selectedEncryption == EncryptionMapper.ENCRYPTION_SISA
 
-        var isValid = false
+            var isValid = false
 
-        if (isSisaSelected) {
-            isValid = encryptionPassword.length >= 16
-        } else if (!isTextEncoding) {
-            val minLength = EncryptionMapper.MINENCODINGPWLEN
-            isValid = encodingPassword.length >= minLength
-        } else {
-            isValid = false
-        }
+            if (isSisaSelected) {
+                isValid = encryptionPassword.length >= 16
+            } else if (!isTextEncoding) {
+                val minLength = EncryptionMapper.MINENCODINGPWLEN
+                isValid = encodingPassword.length >= minLength
+            } else {
+                isValid = false
+            }
 
-        positiveButton.isEnabled = isValid
+            positiveButton.isEnabled = isValid
 
-        if (isValid) {
-            positiveButton.alpha = 1.0f
-        } else {
-            positiveButton.alpha = 0.5f
+            if (isValid) {
+                positiveButton.alpha = 1.0f
+            } else {
+                positiveButton.alpha = 0.5f
+            }
         }
     }
 
@@ -625,10 +789,13 @@ object EncryptionDialogHelper {
         ui: EncryptionDialogUIElements,
         activity: AppCompatActivity
     ) {
-        if (ui.encryptionSpinner.selectedItemPosition == 0) {
-            ui.encryptionPasswordInput.requestFocus()
-            val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
-            imm.showSoftInput(ui.encryptionPasswordInput, InputMethodManager.SHOW_IMPLICIT)
+        safeRun(TAG, activity) {
+            // The keyboard covers half of the panel: only if there is really something to type
+            if (ui.encryptionSpinner.selectedItemPosition == 0 && ui.encryptionPasswordInput.text.isEmpty()) {
+                ui.encryptionPasswordInput.requestFocus()
+                val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+                imm.showSoftInput(ui.encryptionPasswordInput, InputMethodManager.SHOW_IMPLICIT)
+            }
         }
     }
 }

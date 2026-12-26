@@ -11,6 +11,7 @@ import solutions.semweb.nook.PhoneUtils
 import solutions.semweb.nook.R
 import solutions.semweb.nook.SharedPreferencesManager
 import solutions.semweb.nook.chat.SMSQueueManager
+import solutions.semweb.nook.safeRun
 
 object SMSSender {
 
@@ -19,6 +20,8 @@ object SMSSender {
     private const val SMS_DELIVERED_ACTION = "solutions.semweb.nook.SMS_DELIVERED"
     private const val EXTRA_PHONE_NUMBER = "extra_phone_number"
     private const val EXTRA_MESSAGE_ID = "extra_message_id"
+
+    private const val TAG = "SMSSender"
 
     /**
      * Public method - queues SMS for sending with duplicate detection
@@ -46,7 +49,13 @@ object SMSSender {
      * This should only be called from SMSQueueManager
      */
     fun sendSmsDirect(context: Context, phoneNumber: String, message: String) {
-        try {
+        safeRun(
+            tag = TAG,
+            context = context,
+            onError = { e ->
+                showToast(context.getString(R.string.sms_send_error, e.message ?: ""))
+            }
+        ) {
             val smsManager: SmsManager = SmsManager.getDefault()
             val parts = smsManager.divideMessage(message)
 
@@ -98,10 +107,6 @@ object SMSSender {
             // Log
             LogUtils.d(context, "SmsSender", "SMS sending initiated to: $phoneNumber (ID: $messageId, parts: ${parts.size})")
             LogUtils.d(context, "SmsSender", "SMS content: $message")
-
-        } catch (e: Exception) {
-            LogUtils.e(context, "SmsSender", "Error initiating SMS sending", e)
-            MainActivity.showToast(context.getString(R.string.sms_send_error, e.message ?: ""))
         }
     }
 }

@@ -10,6 +10,7 @@ import solutions.semweb.nook.LogUtils
 import solutions.semweb.nook.MainActivity
 import solutions.semweb.nook.R
 import solutions.semweb.nook.SharedPreferencesManager
+import solutions.semweb.nook.safeRun
 import java.security.KeyStore
 import java.util.Calendar
 import java.util.Date
@@ -32,23 +33,24 @@ object ChatSafeCopyManager {
     private const val GCM_IV_LENGTH = 12
     private const val PBKDF2_ITERATIONS = 50000
     private const val PREVIEW_MAX_LENGTH = 20
+    private const val TAG = "ChatSafeCopyManager"
     private var cachedSecretKey: SecretKey? = null
     private var keyGenerationTime: Long = 0
 
     fun copyTextSafely(context: Context, text: String): Boolean {
-        return try {
+        return safeRun(TAG, context, defaultValue = false) {
             LogUtils.d(context, "SafeCopyManager", "🔐 Safe copying...")
 
             val secretKey = getOrGenerateSecretKey(context)
             if (secretKey == null) {
                 LogUtils.e(context, "SafeCopyManager", "❌ Error getting AES key")
-                return false
+                return@safeRun false
             }
 
             val encryptedData = encryptWithGCM(context, secretKey, text)
             if (encryptedData == null) {
                 LogUtils.e(context, "SafeCopyManager", "❌ GCM Encryption failed")
-                return false
+                return@safeRun false
             }
 
             val base64Encoded = Base64.encodeToString(encryptedData, Base64.NO_WRAP)
@@ -79,17 +81,13 @@ object ChatSafeCopyManager {
             LogUtils.d(context, "SafeCopyManager", "  Base64: ${base64Encoded.length} char")
 
             Toast.makeText(context, context.getString(R.string.safe_copy_success), Toast.LENGTH_SHORT).show()
-            true
 
-        } catch (e: Exception) {
-            LogUtils.e(context, "SafeCopyManager", "❌ Error safe copying", e)
-            Toast.makeText(context, context.getString(R.string.safe_copy_error), Toast.LENGTH_SHORT).show()
-            false
+            true
         }
     }
 
     fun pasteTextSafely(context: Context): String? {
-        return try {
+        return safeRun(TAG, context, defaultValue = null) {
             LogUtils.d(context, "SafeCopyManager", "🔓 Safe pasting...")
 
             val prefs = SharedPreferencesManager.getInstance(context)
@@ -99,7 +97,7 @@ object ChatSafeCopyManager {
             if (encryptedBase64 == null) {
                 LogUtils.d(context, "SafeCopyManager", "⚠️ No safe copy text found")
                 MainActivity.showToast(context.getString(R.string.no_safe_text_saved_found))
-                return null
+                return@safeRun null
             }
 
             val creationTime = prefs.prefs.getLong("safecopy_timestamp", 0)
@@ -107,28 +105,28 @@ object ChatSafeCopyManager {
                 LogUtils.w(context, "SafeCopyManager", "⏰ Key validity elapsed (6h)")
                 clearSafeCopy(context)
                 Toast.makeText(context, "The safe text validity is elapsed (6h)", Toast.LENGTH_SHORT).show()
-                return null
+                return@safeRun null
             }
 
             val encryptedData = Base64.decode(encryptedBase64, Base64.DEFAULT)
             if (encryptedData.size < GCM_IV_LENGTH + 1) {
                 LogUtils.e(context, "SafeCopyManager", "❌ Encrypted data corrupted")
                 clearSafeCopy(context)
-                return null
+                return@safeRun null
             }
 
             val secretKey = getOrGenerateSecretKey(context)
             if (secretKey == null) {
                 LogUtils.e(context, "SafeCopyManager", "❌ AES key not available")
                 clearSafeCopy(context)
-                return null
+                return@safeRun null
             }
 
             val decryptedText = decryptWithGCM(context, secretKey, encryptedData)
             if (decryptedText == null) {
                 LogUtils.e(context, "SafeCopyManager", "❌ Decryption failed")
                 clearSafeCopy(context)
-                return null
+                return@safeRun null
             }
 
             // 6. Cancella dopo uso
@@ -137,59 +135,53 @@ object ChatSafeCopyManager {
             LogUtils.d(context, "SafeCopyManager", "✅ Safe pasting completed")
 
             decryptedText
-
-        } catch (e: Exception) {
-            LogUtils.e(context, "SafeCopyManager", "❌ Error safe pasting", e)
-            clearSafeCopy(context)
-            Toast.makeText(context, context.getString(R.string.safe_copy_error), Toast.LENGTH_SHORT).show()
-            null
         }
     }
 
     fun getPreviewText(context: Context): String? {
-        return try {
+        return safeRun(TAG, context, defaultValue = null) {
             val prefs = SharedPreferencesManager.getInstance(context)
 
-            val encryptedBase64 = prefs.getSafeCopyText() ?: return null
+            val encryptedBase64 = prefs.getSafeCopyText() ?: return@safeRun null
             val creationTime = prefs.prefs.getLong("safecopy_timestamp", 0)
 
             if (!isKeyStillValid(creationTime)) {
                 clearSafeCopy(context)
-                return null
+                return@safeRun null
             }
 
             prefs.prefs.getString("safecopy_preview", null)
-
-        } catch (e: Exception) {
-            LogUtils.e(context, "SafeCopyManager", "❌ Error getting preview", e)
-            null
         }
     }
 
     fun clearSafeCopy(context: Context) {
-        val prefs = SharedPreferencesManager.getInstance(context)
-        prefs.clearSafeCopyText()
-        prefs.prefs.edit()
-            .remove("safecopy_timestamp")
-            .remove("safecopy_preview")
-            .remove("safecopy_cipher_type")
-            .apply()
+        safeRun(TAG, context) {
+            val prefs = SharedPreferencesManager.getInstance(context)
+            prefs.clearSafeCopyText()
+            prefs.prefs.edit()
+                .remove("safecopy_timestamp")
+                .remove("safecopy_preview")
+                .remove("safecopy_cipher_type")
+                .apply()
 
-        cachedSecretKey = null
-        keyGenerationTime = 0
+            cachedSecretKey = null
+            keyGenerationTime = 0
 
-        LogUtils.d(context, "SafeCopyManager", "🗑️ Safe copy cleared")
+            LogUtils.d(context, "SafeCopyManager", "🗑️ Safe copy cleared")
+        }
     }
 
 
     fun hasValidSafeCopy(context: Context): Boolean {
-        val prefs = SharedPreferencesManager.getInstance(context)
-        val hasText = prefs.getSafeCopyText() != null
+        return safeRun(TAG, context, defaultValue = false) {
+            val prefs = SharedPreferencesManager.getInstance(context)
+            val hasText = prefs.getSafeCopyText() != null
 
-        if (!hasText) return false
+            if (!hasText) return@safeRun false
 
-        val creationTime = prefs.prefs.getLong("safecopy_timestamp", 0)
-        return isKeyStillValid(creationTime)
+            val creationTime = prefs.prefs.getLong("safecopy_timestamp", 0)
+            isKeyStillValid(creationTime)
+        }
     }
 
     // =============================================
@@ -197,7 +189,7 @@ object ChatSafeCopyManager {
     // =============================================
 
     private fun encryptWithGCM(context: Context, secretKey: SecretKey, plainText: String): ByteArray? {
-        return try {
+        return safeRun(TAG, context, defaultValue = null) {
             LogUtils.d(context, "SafeCopyManager", "🔐 Start GCM Encryption...")
 
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
@@ -209,7 +201,7 @@ object ChatSafeCopyManager {
 
                 if (iv.size != GCM_IV_LENGTH) {
                     LogUtils.e(context, "SafeCopyManager", "❌ wrong IV: ${iv.size} byte")
-                    return null
+                    return@safeRun null
                 }
 
                 val cipherText = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
@@ -226,20 +218,16 @@ object ChatSafeCopyManager {
                 val cipherText = cipher.doFinal(plainText.toByteArray(Charsets.UTF_8))
                 iv + cipherText
             }
-
-        } catch (e: Exception) {
-            LogUtils.e(context, "SafeCopyManager", "❌ Error GCM Encrypting", e)
-            null
         }
     }
 
     private fun decryptWithGCM(context: Context, secretKey: SecretKey, encryptedData: ByteArray): String? {
-        return try {
+        return safeRun(TAG, context, defaultValue = null) {
             LogUtils.d(context, "SafeCopyManager", "🔓 Start GCM Decrypting...")
 
             if (encryptedData.size < GCM_IV_LENGTH + 1) {
                 LogUtils.e(context, "SafeCopyManager", "❌ Data too short")
-                return null
+                return@safeRun null
             }
 
             val iv = encryptedData.copyOfRange(0, GCM_IV_LENGTH)
@@ -252,10 +240,6 @@ object ChatSafeCopyManager {
 
             val plainTextBytes = cipher.doFinal(cipherText)
             String(plainTextBytes, Charsets.UTF_8)
-
-        } catch (e: Exception) {
-            LogUtils.e(context, "SafeCopyManager", "❌ Error GCM decrypting", e)
-            null
         }
     }
 
@@ -264,10 +248,10 @@ object ChatSafeCopyManager {
     // =============================================
 
     private fun getOrGenerateSecretKey(context: Context): SecretKey? {
-        return try {
+        return safeRun(TAG, context, defaultValue = null) {
             if (cachedSecretKey != null && isCachedKeyValid()) {
                 LogUtils.d(context, "SafeCopyManager", "♻️ Usando chiave cache")
-                return cachedSecretKey
+                return@safeRun cachedSecretKey
             }
 
             val newKey = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -281,10 +265,6 @@ object ChatSafeCopyManager {
 
             LogUtils.d(context, "SafeCopyManager", "🔑 New AES key generated")
             newKey
-
-        } catch (e: Exception) {
-            LogUtils.e(context, "SafeCopyManager", "❌ Error generating AES key", e)
-            null
         }
     }
 
@@ -354,7 +334,7 @@ object ChatSafeCopyManager {
         sources.add(secureRandom.nextLong().toString())
         sources.add(secureRandom.nextInt().toString())
 
-        try {
+        safeRun(TAG, context) {
             val deviceId = android.provider.Settings.Secure.getString(
                 context.contentResolver,
                 android.provider.Settings.Secure.ANDROID_ID
@@ -362,7 +342,7 @@ object ChatSafeCopyManager {
             if (!deviceId.isNullOrEmpty()) {
                 sources.add(deviceId)
             }
-        } catch (_: Exception) { }
+        }
 
         sources.add(android.os.Build.FINGERPRINT)
         sources.add(android.os.Build.SERIAL)
@@ -412,10 +392,8 @@ object ChatSafeCopyManager {
     }
 
     private fun isKeyFromAndroidKeyStore(secretKey: SecretKey): Boolean {
-        return try {
+        return safeRun(TAG, defaultValue = false) {
             secretKey.javaClass.name.contains("AndroidKeyStore", ignoreCase = true)
-        } catch (e: Exception) {
-            false
         }
     }
 
@@ -425,9 +403,9 @@ object ChatSafeCopyManager {
 
 
     fun getSafeCopyInfo(context: Context): SafeCopyInfo? {
-        return try {
+        return safeRun(TAG, context, defaultValue = null) {
             val prefs = SharedPreferencesManager.getInstance(context)
-            val encryptedBase64 = prefs.getSafeCopyText() ?: return null
+            val encryptedBase64 = prefs.getSafeCopyText() ?: return@safeRun null
 
             val creationTime = prefs.prefs.getLong("safecopy_timestamp", 0)
             val preview = prefs.prefs.getString("safecopy_preview", "")
@@ -445,10 +423,6 @@ object ChatSafeCopyManager {
                 hoursLeft = hoursLeft,
                 dataLength = encryptedBase64.length
             )
-
-        } catch (e: Exception) {
-            LogUtils.e(context, "SafeCopyManager", "❌ Error getting safe copy info", e)
-            null
         }
     }
 
@@ -464,14 +438,14 @@ object ChatSafeCopyManager {
 
 
     fun testEncryption(context: Context): Boolean {
-        return try {
+        return safeRun(TAG, context, defaultValue = false) {
             val testText = "Test sicuro AES256-GCM ${System.currentTimeMillis()}"
             LogUtils.d(context, "SafeCopyManager", "🧪 Encryption text: '$testText'")
 
             val success = copyTextSafely(context, testText)
             if (!success) {
                 LogUtils.e(context, "SafeCopyManager", "❌ Encryption Test failed")
-                return false
+                return@safeRun false
             }
 
             val decrypted = pasteTextSafely(context)
@@ -481,10 +455,6 @@ object ChatSafeCopyManager {
                 if (match) "✅ Test PASSED" else "❌ Test FAILED")
 
             match
-
-        } catch (e: Exception) {
-            LogUtils.e(context, "SafeCopyManager", "❌ Test error", e)
-            false
         }
     }
 

@@ -5,15 +5,17 @@ import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.ContextWrapper
-import android.view.WindowManager
 import solutions.semweb.nook.BuildConfig
 import solutions.semweb.nook.LogUtils
 import solutions.semweb.nook.data.database.DecryptionValidator
+import solutions.semweb.nook.safeRun
 import java.io.PrintWriter
 import java.io.StringWriter
 import java.util.concurrent.ConcurrentLinkedQueue
 
 object DecryptionFailureMonitor {
+
+    private const val TAG = "DecryptionFailureMonitor"
 
     data class DecryptionFailure(
         val timestamp: Long = System.currentTimeMillis(),
@@ -102,9 +104,6 @@ object DecryptionFailureMonitor {
         }
     }
 
-
-
-
     private fun showFailureAlert(context: Context, failure: DecryptionFailure) {
         // Rate limit alerts
         val now = System.currentTimeMillis()
@@ -113,33 +112,23 @@ object DecryptionFailureMonitor {
         }
         lastAlertTime = now
 
-        try {
+        safeRun(TAG, context) {
             // First, try to show the dialog with the given context
             showDialogWithContext(context, failure)
-        } catch (e: WindowManager.BadTokenException) {
-            // If that fails, try to find an activity context
-            LogUtils.w(context,"DECRYPT_FAIL", "Could not show dialog with current context, trying to find activity")
-
-            val activity = findActivity(context)
-            if (activity != null && !activity.isFinishing && !activity.isDestroyed) {
-                showDialogWithContext(activity, failure)
-            } else {
-                LogUtils.e("DECRYPT_FAIL", "Cannot show debug alert dialog - no valid window token or activity")
-            }
-        } catch (e: Exception) {
-            LogUtils.e("DECRYPT_FAIL", "Failed to show alert dialog", e)
         }
     }
 
     private fun showDialogWithContext(context: Context, failure: DecryptionFailure) {
-        AlertDialog.Builder(context)
-            .setTitle("🔐 DECRYPTION FAILURE (DEBUG)")
-            .setMessage(buildAlertMessage(failure))
-            .setPositiveButton("OK") { dialog, _ -> dialog.dismiss() }
-            .setNeutralButton("Copy Details") { _, _ ->
-                copyToClipboard(context, buildDetailsText(failure))
-            }
-            .show()
+        safeRun(TAG, context) {
+            AlertDialog.Builder(context)
+                .setTitle("🔐 DECRYPTION FAILURE (DEBUG)")
+                .setMessage(buildAlertMessage(failure))
+                .setPositiveButton("OK") { dialog, _ -> dialog.dismiss() }
+                .setNeutralButton("Copy Details") { _, _ ->
+                    copyToClipboard(context, buildDetailsText(failure))
+                }
+                .show()
+        }
     }
 
     /**
@@ -188,12 +177,14 @@ object DecryptionFailureMonitor {
     }
 
     private fun copyToClipboard(context: Context, text: String) {
-        val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-        val clip = android.content.ClipData.newPlainText("Decryption Failure Details", text)
-        clipboard.setPrimaryClip(clip)
+        safeRun(TAG, context) {
+            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            val clip = android.content.ClipData.newPlainText("Decryption Failure Details", text)
+            clipboard.setPrimaryClip(clip)
 
-        // Show toast
-        android.widget.Toast.makeText(context, "Details copied to clipboard", android.widget.Toast.LENGTH_SHORT).show()
+            // Show toast
+            android.widget.Toast.makeText(context, "Details copied to clipboard", android.widget.Toast.LENGTH_SHORT).show()
+        }
     }
 
     /**

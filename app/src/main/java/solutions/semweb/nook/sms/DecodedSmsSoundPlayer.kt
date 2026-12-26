@@ -11,6 +11,7 @@ import android.os.VibratorManager
 import solutions.semweb.nook.Constants
 import solutions.semweb.nook.LogUtils
 import solutions.semweb.nook.SharedPreferencesManager
+import solutions.semweb.nook.safeRun
 
 /**
  * Utility class to play sound and vibration for successfully decoded SMS messages
@@ -19,7 +20,7 @@ object DecodedSmsSoundPlayer {
     private const val TAG = "DecodedSmsSoundPlayer"
 
     fun playDecodedSmsSound(context: Context) {
-        try {
+        safeRun(TAG, context) {
             val prefs = SharedPreferencesManager.getInstance(context)
 
             // 1. Handle VIBRATION if enabled
@@ -32,14 +33,11 @@ object DecodedSmsSoundPlayer {
             if (soundUriString.isNotEmpty() && soundUriString != Constants.DEFAULT_NOTIFICATION_SOUND_URI) {
                 playCustomSound(context, soundUriString)
             }
-
-        } catch (e: Exception) {
-            LogUtils.e(context, TAG, "❌ Error playing decoded SMS sound/vibration", e)
         }
     }
 
     private fun triggerVibration(context: Context) {
-        try {
+        safeRun(TAG, context) {
             val vibrator = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 val vibratorManager = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as VibratorManager
                 vibratorManager.defaultVibrator
@@ -48,7 +46,7 @@ object DecodedSmsSoundPlayer {
                 context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
             }
 
-            if (!vibrator.hasVibrator()) return
+            if (!vibrator.hasVibrator()) return@safeRun
 
             val pattern = longArrayOf(0, 500, 250, 500) // vibra, pausa, vibra
 
@@ -60,14 +58,11 @@ object DecodedSmsSoundPlayer {
             }
 
             LogUtils.d(context, TAG, "📳 Vibration triggered")
-
-        } catch (e: Exception) {
-            LogUtils.e(context, TAG, "❌ Vibration error", e)
         }
     }
 
     private fun playCustomSound(context: Context, soundUriString: String) {
-        try {
+        safeRun(TAG, context) {
             val soundUri = Uri.parse(soundUriString)
             val ringtone = RingtoneManager.getRingtone(context, soundUri)
 
@@ -79,8 +74,6 @@ object DecodedSmsSoundPlayer {
                 ringtone.play()
                 LogUtils.d(context, TAG, "🔔 Playing sound")
             }
-        } catch (e: Exception) {
-            LogUtils.e(context, TAG, "❌ Sound error", e)
         }
     }
 }

@@ -2,6 +2,7 @@ package solutions.semweb.nook.chat
 
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.net.Uri
 import android.text.SpannableString
 import android.text.Spanned
@@ -11,20 +12,41 @@ import android.text.style.UnderlineSpan
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
-import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.content.ContextCompat
+import androidx.core.graphics.toColorInt
+import androidx.recyclerview.widget.DiffUtil
+import androidx.recyclerview.widget.ListUpdateCallback
 import androidx.recyclerview.widget.RecyclerView
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import solutions.semweb.nook.ChatConversation
 import solutions.semweb.nook.ChatMessage
 import solutions.semweb.nook.Constants
+import solutions.semweb.nook.MainActivity.Companion.showToast
 import solutions.semweb.nook.R
 import solutions.semweb.nook.SharedPreferencesManager
+import solutions.semweb.nook.relaying.FileTransferManager
+import solutions.semweb.nook.relaying.IncomingProgress
+import solutions.semweb.nook.relaying.SeenReceipts
+import solutions.semweb.nook.safeRun
 import java.text.SimpleDateFormat
 import java.util.Calendar
 import java.util.Date
 import java.util.Locale
 import java.util.regex.Pattern
 
+/**
+ * The list of messages of a chat.
+ *
+ * - MessageBubble       the views of a message, and how they go back to the initial state
+ * - ChatMessageView     what the metadata of a message say
+ * - ImagePreviews       photos
+ * - ReceivedFileOpener  opening of files
+ */
 class ChatMessagesAdapter(
     private var messages: List<ChatMessage>,
     private val context: Context,
@@ -35,55 +57,61 @@ class ChatMessagesAdapter(
     companion object {
         private const val TYPE_MESSAGE = 0
         private const val TYPE_CONTINUATION = 1
+        private const val TAG = "ChatMessagesAdapter"
+        private const val PAYLOAD_WAITING = "waiting"
+        private const val PAYLOAD_SENT = "sent"         // the whole bubble
+        private const val PAYLOAD_RECEIPT = "receipt_update"
+        private const val PAYLOAD_PROGRESS = "progress_update"
+        private const val PAYLOAD_TRANSFER = "transfer_update"
+        private const val PAYLOAD_AUDIO = "audio_update"
+        private const val RELAY_SIGN = "\uD83D\uDCE1 "
+        private const val EMOTICON_FONT_SIZE = 80f
+
+        // Metadata flag: message received in a SiSa chat but not verified by SiSa
+        const val UNPROTECTED_KEY = "unprotected"
+
+        // Metadata flag: the text could not be decoded or decrypted
+        const val UNREADABLE_KEY = "unreadable"
     }
 
+    private val adapterScope = CoroutineScope(Dispatchers.Main)
+    private val previews = ImagePreviews(context, adapterScope)
+    private val audio = AudioPlayer(context).apply {
+        onChange = { id -> showAudioState(id) }
+        onError = { showToast(context.getString(R.string.audio_not_playable), true) }
+    }
+    private val files = ReceivedFileOpener(context, adapterScope, audio) { currentConversation }
+    private val prefs = SharedPreferencesManager.getInstance(context)
+
+    private var currentConversation: ChatConversation? = null
     private var showContinuation = false
     private var isLoadingMore = false
     private var hasLoadedAll = false
     private var remainingMessages = 0
-    private var fontSize = 14f
+    private var regularFontSize = 14f
     private var isDefaultEncryptionMode = false
-    var onContinuationStateChanged: ((show: Boolean, loading: Boolean) -> Unit)? = null
     private var adapterMsgSeq = 1
-    var useDefaultEncryption = isDefaultEncryptionMode
 
+    var onReceiptStatusUpdated: ((Int) -> Unit)? = null  // Callback with adapter position
+    var onContinuationStateChanged: ((show: Boolean, loading: Boolean) -> Unit)? = null
 
     class MessageViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
-        val incomingMessageLayout: View = itemView.findViewById(R.id.enc_incoming_message_layout)
-        val plaintextIncomingMessageLayout: View = itemView.findViewById(R.id.plaintext_incoming_message_layout)
-        val encOutgoingMessageLayout: View = itemView.findViewById(R.id.enc_outgoing_message_layout)
-        val plaintextOutgoingLayout: View = itemView.findViewById(R.id.plaintext_outgoing_layout)
-        val defaultEncryptionIncomingMessageLayout: View = itemView.findViewById(R.id.default_encryption_incoming_message_layout)
-        val defaultEncryptionOutgoingLayout: View = itemView.findViewById(R.id.default_encryption_outgoing_layout)
-        val defaultEncryptionOutgoingReceiptStatusLayout: LinearLayout = itemView.findViewById(R.id.default_encryption_outgoing_receipt_status_layout)
-        val encOutgoingReceiptStatusLayout: LinearLayout = itemView.findViewById(R.id.enc_outgoing_receipt_status_layout)
-        val encOutgoingReceiptTimestamp: TextView = itemView.findViewById(R.id.enc_outgoing_receipt_timestamp)
-        val encOutgoingReceiptIconMsgArrived: android.widget.ImageView = itemView.findViewById(R.id.enc_outgoing_receipt_icon_msg_arrived)
-        val encOutgoingReceiptIconStatus: android.widget.ImageView = itemView.findViewById(R.id.enc_outgoing_receipt_icon_status)
-        val defaultEncryptionOutgoingReceiptIconArrived: android.widget.ImageView = itemView.findViewById(R.id.default_encryption_outgoing_receipt_icon_arrived)
-        val defaultEncryptionOutgoingReceiptIconStatus: android.widget.ImageView = itemView.findViewById(R.id.default_encryption_outgoing_receipt_icon_status)
-        val defaultEncryptionOutgoingReceiptTimestamp: TextView = itemView.findViewById(R.id.default_encryption_outgoing_receipt_timestamp)
-        val plaintextOutgoingMessageText: TextView = itemView.findViewById(R.id.plaintext_outgoing_message_text)
-        val incomingMessageText: TextView = itemView.findViewById(R.id.incoming_message_text)
-        val plaintextIncomingMessageText: TextView = itemView.findViewById(R.id.plaintext_incoming_message_text)
-        val encOutgoingMessageText: TextView = itemView.findViewById(R.id.enc_outgoing_message_text)
-        val defaultEncryptionMessageText: TextView = itemView.findViewById(R.id.default_encryption_message_text)
-        val defaultEncryptionOutgoingText: TextView = itemView.findViewById(R.id.default_encryption_outgoing_text)
-        val plaintextOutgoingTimeTop: TextView = itemView.findViewById(R.id.plaintext_outgoing_time_top)
-        val encIncomingSendingTimeTop: TextView = itemView.findViewById(R.id.enc_incoming_sending_time_top)
-        val encIncomingTimeTop: TextView = itemView.findViewById(R.id.enc_incoming_time_top)
-        val plaintextIncomingSendingTimeTop: TextView = itemView.findViewById(R.id.plaintext_incoming_sending_time_top)
-        val plaintextIncomingReceivingTimeTop: TextView = itemView.findViewById(R.id.plaintext_incoming_receiving_time_top)
-        val encOutgoingTimeTop: TextView = itemView.findViewById(R.id.enc_outgoing_time_top)
-        val defaultEncryptionIncomingSendingTimeTop: TextView = itemView.findViewById(R.id.default_encryption_incoming_sending_time_top)
-        val defaultEncryptionIncomingReceivingTimeTop: TextView = itemView.findViewById(R.id.default_encryption_incoming_receiving_time_top)
-        val defaultEncryptionOutgoingTimeTop: TextView = itemView.findViewById(R.id.default_encryption_outgoing_time_top)
-        val encIncomingEncryptionIndicator: TextView = itemView.findViewById(R.id.enc_incoming_encryption_indicator)
-        val encOutgoingEncryptionIndicator: TextView = itemView.findViewById(R.id.enc_outgoing_encryption_indicator)
-        val defaultEncryptionIncomingIndicator: TextView = itemView.findViewById(R.id.default_encryption_incoming_indicator)
-        val defaultEncryptionOutgoingIndicator: TextView = itemView.findViewById(R.id.default_encryption_outgoing_indicator)
-        val plaintextIncomingWarningIcon: TextView = itemView.findViewById(R.id.plaintext_incoming_warning_icon)
-        val plaintextOutgoingWarningIcon: TextView = itemView.findViewById(R.id.plaintext_outgoing_warning_icon)
+        private val bubbles = HashMap<BubbleStyle, MessageBubble>()
+
+        /** The bubble in its initial state, and all the others hidden */
+        fun show(style: BubbleStyle): MessageBubble {
+            hideAll()
+            return bubble(style).apply { reset() }
+        }
+
+        val callLine: TextView = itemView.findViewById(R.id.call_log_line)
+
+        fun hideAll() {
+            BubbleStyle.values().forEach { itemView.findViewById<View>(it.layout).visibility = View.GONE }
+            callLine.visibility = View.GONE
+        }
+
+        fun bubble(style: BubbleStyle): MessageBubble = bubbles.getOrPut(style) { MessageBubble(itemView, style) }
     }
 
     class ContinuationViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
@@ -92,460 +120,130 @@ class ChatMessagesAdapter(
         val textView: TextView = itemView.findViewById(R.id.continuation_text)
     }
 
-    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
-        return when (viewType) {
-            TYPE_CONTINUATION -> {
-                val view = LayoutInflater.from(parent.context)
-                    .inflate(R.layout.item_continuation, parent, false)
-                ContinuationViewHolder(view)
-            }
-            else -> {
-                val view = LayoutInflater.from(parent.context)
-                    .inflate(R.layout.item_chat_message, parent, false)
-                MessageViewHolder(view)
-            }
+    // ========== POSITIONS ==========
+
+    /** The row "load more" is at the top if the new messages are at the bottom, and vice versa */
+    private val isContinuationFirst: Boolean get() = prefs.msgSeq == 1
+
+    private val firstMessagePosition: Int get() = if (showContinuation && isContinuationFirst) 1 else 0
+
+    private fun isContinuation(position: Int): Boolean =
+        showContinuation && position == (if (isContinuationFirst) 0 else messages.size)
+
+    override fun getItemCount(): Int = messages.size + (if (showContinuation) 1 else 0)
+
+    override fun getItemViewType(position: Int): Int =
+        if (isContinuation(position)) TYPE_CONTINUATION else TYPE_MESSAGE
+
+    // ========== LIST ==========
+
+    fun setConversation(conversation: ChatConversation) {
+        this.currentConversation = conversation
+    }
+
+    fun updateMessages(newMessages: List<ChatMessage>) {
+        messages = sorted(newMessages, prefs.msgSeq)
+        countLoaded(newMessages.size)
+        notifyDataSetChanged()
+    }
+
+    fun addMessages(newMessages: List<ChatMessage>) = addMoreMessages(newMessages, prefs.msgSeq)
+
+    fun addMoreMessages(newMessages: List<ChatMessage>, msgSeq: Int) {
+        safeRun(TAG, context) {
+            if (newMessages.isEmpty()) return@safeRun
+            val before = messages
+            val after = sorted(before + newMessages, msgSeq)
+            messages = after
+            countLoaded(newMessages.size)
+            notifyInserted(before, after)
         }
     }
 
-    override fun getItemViewType(position: Int): Int {
-        val prefs = SharedPreferencesManager.getInstance(context)
-        val msgSeq = prefs.msgSeq
+    private fun sorted(list: List<ChatMessage>, msgSeq: Int): List<ChatMessage> =
+        if (msgSeq == 1) list.sortedBy { it.timestamp } else list.sortedByDescending { it.timestamp }
 
-        if (!showContinuation) return TYPE_MESSAGE
-
-        return when (msgSeq) {
-            1 -> {
-                if (position == 0) TYPE_CONTINUATION else TYPE_MESSAGE
-            }
-            else -> {
-                val isLastPosition = position == messages.size
-                if (isLastPosition) TYPE_CONTINUATION else TYPE_MESSAGE
-            }
-        }
+    private fun countLoaded(count: Int) {
+        if (remainingMessages > 0) remainingMessages = maxOf(0, remainingMessages - count)
     }
 
-    override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
-        when (holder) {
-            is ContinuationViewHolder -> {
-                bindContinuationViewHolder(holder, position)
-            }
-            is MessageViewHolder -> {
-                bindMessageViewHolder(holder, position)
-            }
-        }
+    /** Tells the list exactly where the new rows are, or it would show rows in the wrong place */
+    private fun notifyInserted(before: List<ChatMessage>, after: List<ChatMessage>) {
+        val offset = firstMessagePosition
+        DiffUtil.calculateDiff(object : DiffUtil.Callback() {
+            override fun getOldListSize() = before.size
+            override fun getNewListSize() = after.size
+            override fun areItemsTheSame(old: Int, new: Int) = before[old].id == after[new].id
+            override fun areContentsTheSame(old: Int, new: Int) = before[old] == after[new]
+        }).dispatchUpdatesTo(object : ListUpdateCallback {
+            override fun onInserted(position: Int, count: Int) = notifyItemRangeInserted(position + offset, count)
+            override fun onRemoved(position: Int, count: Int) = notifyItemRangeRemoved(position + offset, count)
+            override fun onMoved(from: Int, to: Int) = notifyItemMoved(from + offset, to + offset)
+            override fun onChanged(position: Int, count: Int, payload: Any?) =
+                notifyItemRangeChanged(position + offset, count, payload)
+        })
     }
 
-    private fun bindContinuationViewHolder(holder: ContinuationViewHolder, position: Int) {
-        val prefs = SharedPreferencesManager.getInstance(context)
-        val msgSeq = prefs.msgSeq
-
-        val isContinuationPosition = when (msgSeq) {
-            1 -> showContinuation && position == 0
-            else -> showContinuation && position == messages.size
-        }
-
-        if (!isContinuationPosition) {
-            holder.progressIndicator.visibility = View.GONE
-            holder.textView.text = ""
-            holder.itemView.isClickable = false
-            return
-        }
-
-        if (isLoadingMore) {
-            holder.progressIndicator.visibility = View.VISIBLE
-            holder.itemView.isClickable = false
-            holder.textView.text = context.getString(R.string.loading_messages)
-        } else {
-            holder.progressIndicator.visibility = View.GONE
-
-            if (hasLoadedAll) {
-                holder.textView.text = context.getString(R.string.no_more_messages)
-                holder.itemView.isClickable = false
-            } else {
-                val remainingText = if (remainingMessages > 0) {
-                    val nextLoad = minOf(Constants.MESSAGES_LIMIT, remainingMessages)
-                    val remainingFormatted = when {
-                        remainingMessages > 1000 -> "${remainingMessages / 1000}k+"
-                        remainingMessages > 100 -> "~${remainingMessages}"
-                        else -> "$remainingMessages"
-                    }
-
-                    if (nextLoad == remainingMessages) {
-                        if (nextLoad == 1)
-                            context.getString(R.string.load_last_message)
-                        else
-                            context.getString(R.string.load_last_with_count, nextLoad)
-                    } else {
-                        context.getString(R.string.load_more_with_count, nextLoad, remainingMessages)
-                    }
-                } else {
-                    context.getString(R.string.load_more_messages)
-                }
-
-                holder.textView.text = remainingText
-                holder.itemView.isClickable = true
-            }
-        }
-
-        holder.itemView.setOnClickListener {
-            if (!isLoadingMore && !hasLoadedAll) {
-                onLoadMoreClick()
-                isLoadingMore = true
-                holder.progressIndicator.visibility = View.VISIBLE
-                holder.textView.text = context.getString(R.string.loading_messages)
-                holder.itemView.isClickable = false
-            }
-        }
+    private fun replaceMessage(messageId: Long, payload: String, change: (ChatMessage) -> ChatMessage): Int? {
+        val index = messages.indexOfFirst { it.id == messageId }
+        if (index < 0) return null
+        messages = messages.toMutableList().also { it[index] = change(it[index]) }
+        val position = index + firstMessagePosition
+        notifyItemChanged(position, payload)
+        return position
     }
 
-    private fun bindMessageViewHolder(holder: MessageViewHolder, position: Int) {
-        val prefs = SharedPreferencesManager.getInstance(context)
-        val msgSeq = prefs.msgSeq
-
-        val messageIndex = when (msgSeq) {
-            1 -> if (showContinuation) position - 1 else position
-            else -> position
-        }
-
-        if (messageIndex < 0 || messageIndex >= messages.size) {
-            hideAllMessageLayouts(holder)
-            return
-        }
-
-        val message = messages[messageIndex]
-
-        // Encryption indicator from metadata
-        val encryptionIndicator = message.metadata?.get("e_ind") ?: ""
-
-        //recalculate from metadata
-        useDefaultEncryption = encryptionIndicator.equals("@b3")
-                || encryptionIndicator.equals("@b2")
-                || encryptionIndicator.equals("@b1")
-
-        val formattedTransTime = if (message.trans_timestamp > 0 && message.trans_timestamp != message.timestamp)
-            formatTimestamp(message.trans_timestamp)
-        else formatTimestamp(message.timestamp)
-
-        //Sometime we have the one but not the other
-        val formattedTime =  formatTimestamp(message.timestamp)
-
-        val timestampNeeded = formattedTime.isNotBlank() && formattedTransTime.isNotBlank() &&
-                !formattedTime.equals(formattedTransTime)
-
-        hideAllMessageLayouts(holder)
-
-        when {
-            // INCOMING PLAINTEXT MESSAGE (LEFT)
-            !message.isOutgoing && encryptionIndicator.isBlank() -> {
-                holder.plaintextIncomingMessageLayout.visibility = View.VISIBLE
-                holder.plaintextIncomingMessageText.text = makeLinksClickable(message.text)
-                holder.plaintextIncomingMessageText.movementMethod = LinkMovementMethod.getInstance()
-                holder.plaintextIncomingMessageText.textSize = fontSize
-                holder.plaintextIncomingMessageText.setTextColor(
-                    ContextCompat.getColor(context, android.R.color.black)
+    /** Update the progress percentage in the message text */
+    fun updateMessageProgress(messageId: Long, progress: Int) {
+        safeRun(TAG, context) {
+            replaceMessage(messageId, PAYLOAD_PROGRESS) { message ->
+                message.copy(
+                    text = withoutProgress(message.text) + " [$progress%]",
+                    metadata = message.metadata.orEmpty() + ("progress" to progress.toString())
                 )
-
-                // Show timestamps
-                holder.plaintextIncomingSendingTimeTop.visibility = if (formattedTransTime.isNotEmpty()) View.VISIBLE else View.GONE
-                holder.plaintextIncomingSendingTimeTop.text = formattedTransTime
-
-                if (timestampNeeded) {
-                    holder.plaintextIncomingReceivingTimeTop.text = formattedTime
-                    holder.plaintextIncomingReceivingTimeTop.visibility = View.VISIBLE
-                } else {
-                    holder.plaintextIncomingReceivingTimeTop.visibility = View.GONE
-                }
-
-                // Show warning icon for plaintext
-                holder.plaintextIncomingWarningIcon.text = "⚠️"
-                holder.plaintextIncomingWarningIcon.visibility = View.VISIBLE
-
-                holder.plaintextIncomingMessageText.setOnLongClickListener {
-                    onMessageLongClick(message)
-                    true
-                }
-            }
-
-            // OUTGOING PLAINTEXT MESSAGE (RIGHT)
-            message.isOutgoing && encryptionIndicator.isBlank() -> {
-                holder.plaintextOutgoingLayout.visibility = View.VISIBLE
-                holder.plaintextOutgoingMessageText.text = makeLinksClickable(message.text)
-                holder.plaintextOutgoingMessageText.movementMethod = LinkMovementMethod.getInstance()
-                holder.plaintextOutgoingMessageText.textSize = fontSize
-                holder.plaintextOutgoingMessageText.setTextColor(
-                    ContextCompat.getColor(context, android.R.color.white)
-                )
-
-                // Set timestamp
-                holder.plaintextOutgoingTimeTop.text = formattedTime
-                holder.plaintextOutgoingTimeTop.visibility = if (formattedTime.isNotEmpty()) View.VISIBLE else View.GONE
-
-                // Show warning icon
-                holder.plaintextOutgoingWarningIcon.visibility = View.VISIBLE
-                holder.plaintextOutgoingWarningIcon.text = "⚠️"
-
-                holder.plaintextOutgoingMessageText.setOnLongClickListener {
-                    onMessageLongClick(message)
-                    true
-                }
-            }
-
-            // INCOMING DECODED MESSAGE (Encrypted & Decoded)
-            !message.isOutgoing && message.isDecoded -> {
-                if (useDefaultEncryption) {
-                    // DEFAULT ENCRYPTION MODE - Incoming Decoded
-                    holder.defaultEncryptionIncomingMessageLayout.visibility = View.VISIBLE
-
-                    val spannableText = makeLinksClickable(message.text)
-                    holder.defaultEncryptionMessageText.text = spannableText
-                    holder.defaultEncryptionMessageText.movementMethod = LinkMovementMethod.getInstance()
-                    holder.defaultEncryptionMessageText.textSize = fontSize
-                    // Make sure bubble color comes from drawable, not set here
-                    // holder.defaultEncryptionMessageText.setTextColor(...) // DON'T SET COLOR HERE
-
-                    // Set timestamps
-                    holder.defaultEncryptionIncomingSendingTimeTop.visibility = if (formattedTransTime.isNotEmpty()) View.VISIBLE else View.GONE
-                    holder.defaultEncryptionIncomingSendingTimeTop.text = formattedTransTime
-
-                    if (timestampNeeded) {
-                        holder.defaultEncryptionIncomingReceivingTimeTop.visibility = View.VISIBLE
-                        holder.defaultEncryptionIncomingReceivingTimeTop.text = formattedTime
-                    } else {
-                        holder.defaultEncryptionIncomingReceivingTimeTop.visibility = View.GONE
-                    }
-
-                    // Encryption indicator from metadata
-                    val encryptionIndicator = message.metadata?.get("e_ind") ?: ""
-                    holder.defaultEncryptionIncomingIndicator.text = encryptionIndicator
-                    holder.defaultEncryptionIncomingIndicator.visibility = if (encryptionIndicator.isNotEmpty()) View.VISIBLE else View.GONE
-
-                    holder.defaultEncryptionMessageText.setOnLongClickListener {
-                        onMessageLongClick(message)
-                        true
-                    }
-                } else {
-                    // REGULAR MODE - Incoming Decoded
-                    holder.incomingMessageLayout.visibility = View.VISIBLE
-
-                    val spannableText = makeLinksClickable(message.text)
-                    holder.incomingMessageText.text = spannableText
-                    holder.incomingMessageText.movementMethod = LinkMovementMethod.getInstance()
-                    holder.incomingMessageText.textSize = fontSize
-                    holder.incomingMessageText.setTextColor(
-                        ContextCompat.getColor(context, android.R.color.black)
-                    )
-
-                    // Set timestamps
-                    holder.encIncomingTimeTop.text = formattedTime
-                    if (timestampNeeded) {
-                        holder.encIncomingTimeTop.visibility = View.VISIBLE
-                    }
-                    else {
-                        holder.encIncomingTimeTop.visibility = View.GONE
-                    }
-
-                    holder.encIncomingSendingTimeTop.text = formattedTransTime
-                    holder.encIncomingSendingTimeTop.visibility = if (formattedTransTime.isNotEmpty()) View.VISIBLE else View.GONE
-
-                    // Encryption indicator
-                    val encryptionIndicator = message.metadata?.get("e_ind") ?: ""
-                    holder.encIncomingEncryptionIndicator.text = encryptionIndicator
-                    holder.encIncomingEncryptionIndicator.visibility = if (encryptionIndicator.isNotEmpty()) View.VISIBLE else View.GONE
-
-                    holder.incomingMessageText.setOnLongClickListener {
-                        onMessageLongClick(message)
-                        true
-                    }
-                }
-            }
-
-            // OUTGOING MESSAGE (Encrypted/Decoded)
-            message.isOutgoing -> {
-                if (useDefaultEncryption) {
-                    // DEFAULT ENCRYPTION MODE - Outgoing
-                    holder.defaultEncryptionOutgoingLayout.visibility = View.VISIBLE
-
-                    val spannableText = makeLinksClickable(message.text)
-                    holder.defaultEncryptionOutgoingText.text = spannableText
-                    holder.defaultEncryptionOutgoingText.movementMethod = LinkMovementMethod.getInstance()
-                    holder.defaultEncryptionOutgoingText.textSize = fontSize
-                    // DON'T set text color here - let drawable handle it
-
-                    // Set timestamp
-
-                    holder.defaultEncryptionOutgoingTimeTop.text = formattedTime
-                    holder.defaultEncryptionOutgoingTimeTop.visibility = if (formattedTime.isNotEmpty()) View.VISIBLE else View.GONE
-
-                    // Encryption indicator
-                    val encryptionIndicator = message.metadata?.get("e_ind") ?: ""
-                    holder.defaultEncryptionOutgoingIndicator.text = encryptionIndicator
-                    holder.defaultEncryptionOutgoingIndicator.visibility = if (encryptionIndicator.isNotEmpty()) View.VISIBLE else View.GONE
-
-                    holder.defaultEncryptionOutgoingText.setOnLongClickListener {
-                        onMessageLongClick(message)
-                        true
-                    }
-
-                    // Setup receipt status for default encryption
-                    setupReceiptStatus(
-                        message.metadata,
-                        holder.defaultEncryptionOutgoingReceiptStatusLayout,
-                        holder.defaultEncryptionOutgoingReceiptIconArrived,
-                        holder.defaultEncryptionOutgoingReceiptIconStatus,
-                        holder.defaultEncryptionOutgoingReceiptTimestamp
-                    )
-                } else {
-                    // REGULAR MODE DECODED - Outgoing
-                    holder.encOutgoingMessageLayout.visibility = View.VISIBLE
-
-                    val spannableText = makeLinksClickable(message.text)
-                    holder.encOutgoingMessageText.text = spannableText
-                    holder.encOutgoingMessageText.movementMethod = LinkMovementMethod.getInstance()
-                    holder.encOutgoingMessageText.textSize = fontSize
-                    holder.encOutgoingMessageText.setTextColor(
-                        ContextCompat.getColor(context, android.R.color.white)
-                    )
-
-                    // Set timestamp
-                    holder.encOutgoingTimeTop.text = formattedTime
-                    holder.encOutgoingTimeTop.visibility = if (formattedTime.isNotEmpty()) View.VISIBLE else View.GONE
-
-                    // Encryption indicator
-                    val encryptionIndicator = message.metadata?.get("e_ind") ?: ""
-                    holder.encOutgoingEncryptionIndicator.text = encryptionIndicator
-                    holder.encOutgoingEncryptionIndicator.visibility = if (encryptionIndicator.isNotEmpty()) View.VISIBLE else View.GONE
-
-                    holder.encOutgoingMessageText.setOnLongClickListener {
-                        onMessageLongClick(message)
-                        true
-                    }
-
-                    // Setup receipt status for regular mode
-                    setupReceiptStatus(
-                        message.metadata,
-                        holder.encOutgoingReceiptStatusLayout,
-                        holder.encOutgoingReceiptIconMsgArrived,
-                        holder.encOutgoingReceiptIconStatus,
-                        holder.encOutgoingReceiptTimestamp
-                    )
-                }
-            }
-
-            // FALLBACK: NON-DECODED INCOMING MESSAGE (Encrypted but not decoded)
-            else -> {
-                if (useDefaultEncryption) {
-                    holder.defaultEncryptionIncomingMessageLayout.visibility = View.VISIBLE
-                    holder.defaultEncryptionMessageText.text = makeLinksClickable(message.text)
-                    holder.defaultEncryptionMessageText.movementMethod = LinkMovementMethod.getInstance()
-                    holder.defaultEncryptionMessageText.textSize = fontSize
-                    // DON'T set text color here
-
-                    // Set timestamps
-                    holder.defaultEncryptionIncomingSendingTimeTop.text = formattedTransTime
-                    holder.defaultEncryptionIncomingReceivingTimeTop.text = formattedTime
-                    holder.defaultEncryptionIncomingSendingTimeTop.visibility = if (formattedTransTime.isNotEmpty()) View.VISIBLE else View.GONE
-                    holder.defaultEncryptionIncomingReceivingTimeTop.visibility = if (formattedTime.isNotEmpty()) View.VISIBLE else View.GONE
-
-                    // Encryption indicator
-                    val encryptionIndicator = message.metadata?.get("e_ind") ?: "🔒"
-                    holder.defaultEncryptionIncomingIndicator.text = encryptionIndicator
-                    holder.defaultEncryptionIncomingIndicator.visibility = View.VISIBLE
-
-                    holder.defaultEncryptionMessageText.setOnLongClickListener {
-                        onMessageLongClick(message)
-                        true
-                    }
-                } else {
-                    //This is the place where decryption system errors come
-                    holder.plaintextIncomingMessageLayout.visibility = View.VISIBLE
-                    holder.plaintextIncomingMessageText.text = makeLinksClickable(message.text)
-                    holder.plaintextIncomingMessageText.movementMethod = LinkMovementMethod.getInstance()
-                    holder.plaintextIncomingMessageText.textSize = fontSize
-                    holder.plaintextIncomingMessageText.setTextColor(
-                        ContextCompat.getColor(context, android.R.color.black)
-                    )
-
-                    // Show timestamps
-                    holder.plaintextIncomingSendingTimeTop.visibility = if (formattedTransTime.isNotEmpty()) View.VISIBLE else View.GONE
-                    holder.plaintextIncomingSendingTimeTop.text = formattedTransTime
-
-                    if (timestampNeeded) {
-                        holder.plaintextIncomingReceivingTimeTop.text = formattedTime
-                        holder.plaintextIncomingReceivingTimeTop.visibility = View.VISIBLE
-                    } else {
-                        holder.plaintextIncomingReceivingTimeTop.visibility = View.GONE
-                    }
-
-                    // Show warning icon for plaintext
-                    holder.plaintextIncomingWarningIcon.text = "⚠️"
-                    holder.plaintextIncomingWarningIcon.visibility = View.VISIBLE
-
-                    holder.plaintextIncomingMessageText.setOnLongClickListener {
-                        onMessageLongClick(message)
-                        true
-                    }
-                }
             }
         }
     }
+
+    /** Update receipt status for a specific message and refresh only that item */
+    fun updateMessageReceiptStatus(messageId: Long, metadata: Map<String, String>?) {
+        safeRun(TAG, context) {
+            val position = replaceMessage(messageId, PAYLOAD_RECEIPT) { message ->
+                message.copy(metadata = message.metadata.orEmpty() + metadata.orEmpty())
+            }
+            // The activity scrolls if needed
+            if (position != null) onReceiptStatusUpdated?.invoke(position)
+        }
+    }
+
+    /** The partner has seen it */
+    fun showSeen(messageId: Long) {
+        replaceMessage(messageId, PAYLOAD_RECEIPT) { message ->
+            message.copy(metadata = message.metadata.orEmpty() + (SeenReceipts.KEY_SEEN to "true"))
+        }
+    }
+
+    /** A file that was waiting has left */
+    fun showSent(messageId: Long) {
+        replaceMessage(messageId, PAYLOAD_SENT) { message ->
+            message.copy(metadata = message.metadata.orEmpty() + (ChatMessageView.KEY_WAITING to "false"))
+        }
+    }
+
+    fun messageAt(position: Int): ChatMessage? = messages.getOrNull(position - firstMessagePosition)
+
+    // ========== SETTINGS ==========
 
     fun setLoadingState(loading: Boolean) {
         isLoadingMore = loading
-        notifyItemChanged(0)
+        if (showContinuation) notifyItemChanged(if (isContinuationFirst) 0 else messages.size)
     }
-
-    override fun getItemCount(): Int = messages.size + (if (showContinuation) 1 else 0)
 
     fun setDefaultEncryptionMode(enabled: Boolean) {
         if (isDefaultEncryptionMode != enabled) {
             isDefaultEncryptionMode = enabled
             notifyDataSetChanged()
         }
-    }
-
-    fun addMoreMessages(newMessages: List<ChatMessage>, msgSeq: Int) {
-        if (newMessages.isEmpty()) return
-
-        val sortedNewMessages = newMessages.sortedBy { it.trans_timestamp }
-
-        val updatedList = messages.toMutableList()
-
-        when (msgSeq) {
-            1 -> {
-                updatedList.addAll(0, sortedNewMessages)
-                messages = updatedList.sortedBy { it.timestamp }
-            }
-            else -> {
-                updatedList.addAll(sortedNewMessages)
-                messages = updatedList.sortedByDescending { it.timestamp }
-            }
-        }
-
-        val insertionPosition = when (msgSeq) {
-            1 -> if (showContinuation) 1 else 0
-            else -> {
-                val basePosition = messages.size - sortedNewMessages.size
-                if (showContinuation) basePosition else basePosition
-            }
-        }
-
-        notifyItemRangeInserted(insertionPosition, sortedNewMessages.size)
-
-        if (remainingMessages > 0) {
-            remainingMessages = maxOf(0, remainingMessages - sortedNewMessages.size)
-        }
-    }
-
-    fun updateMessages(newMessages: List<ChatMessage>) {
-        messages = emptyList()
-        val prefs = SharedPreferencesManager.getInstance(context)
-        addMoreMessages(newMessages, prefs.msgSeq)
-        notifyDataSetChanged()
-    }
-
-    fun addMessages(newMessages: List<ChatMessage>) {
-        val prefs = SharedPreferencesManager.getInstance(context)
-        addMoreMessages(newMessages, prefs.msgSeq)
     }
 
     fun setMsgSeq(msgSeq: Int) {
@@ -578,56 +276,399 @@ class ChatMessagesAdapter(
     }
 
     fun setFontSize(newSize: Float) {
-        fontSize = newSize
+        regularFontSize = newSize
         notifyDataSetChanged()
     }
 
-    private fun hideAllMessageLayouts(holder: MessageViewHolder) {
-        holder.incomingMessageLayout.visibility = View.GONE
-        holder.plaintextIncomingMessageLayout.visibility = View.GONE
-        holder.plaintextOutgoingLayout.visibility = View.GONE
-        holder.encOutgoingMessageLayout.visibility = View.GONE
-        holder.defaultEncryptionIncomingMessageLayout.visibility = View.GONE
-        holder.defaultEncryptionOutgoingLayout.visibility = View.GONE
-    }
+    // ========== ROWS ==========
 
-    private fun setupReceiptStatus(
-        metadata: Map<String, String>?,
-        receiptLayout: LinearLayout,
-        iconArrived: android.widget.ImageView,
-        iconStatus: android.widget.ImageView,
-        timestampView: TextView
-    ) {
-        if (metadata != null && metadata["rr"] == "true" && metadata["rres"] != null) {
-            receiptLayout.visibility = View.VISIBLE
-            iconArrived.visibility = View.VISIBLE
-            iconArrived.setImageResource(R.drawable.ic_check_green)
-
-            val receiptTimestamp = metadata["rrt"]?.toLongOrNull()
-            if (receiptTimestamp != null) {
-                timestampView.visibility = View.VISIBLE
-                timestampView.text = formatShortTime(receiptTimestamp)
-            } else {
-                timestampView.visibility = View.GONE
-            }
-
-            when (metadata["rres"]) {
-                "OK" -> {
-                    iconStatus.visibility = View.VISIBLE
-                    iconStatus.setImageResource(R.drawable.ic_check_blue)
-                }
-                "NOK" -> {
-                    iconStatus.visibility = View.VISIBLE
-                    iconStatus.setImageResource(R.drawable.ic_cross_red)
-                }
-                else -> iconStatus.visibility = View.GONE
-            }
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
+        val inflater = LayoutInflater.from(parent.context)
+        return if (viewType == TYPE_CONTINUATION) {
+            ContinuationViewHolder(inflater.inflate(R.layout.item_continuation, parent, false))
         } else {
-            receiptLayout.visibility = View.GONE
+            MessageViewHolder(inflater.inflate(R.layout.item_chat_message, parent, false))
         }
     }
 
-    private fun makeLinksClickable(text: String): SpannableString {
+    override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int, payloads: MutableList<Any>) {
+        // Only the receipt has changed: the rest of the row is not touched
+        if (holder is MessageViewHolder && payloads.isNotEmpty() && payloads.all { it == PAYLOAD_RECEIPT }) {
+            safeRun(TAG, context) {
+                val message = messages.getOrNull(position - firstMessagePosition)?.let { ChatMessageView(it) }
+                if (message != null) bindFooter(holder.bubble(BubbleStyle.of(message)), message)
+            }
+        } else if (holder is MessageViewHolder && payloads.isNotEmpty() && payloads.all { it == PAYLOAD_TRANSFER }) {
+            safeRun(TAG, context) {
+                val message = messages.getOrNull(position - firstMessagePosition)?.let { ChatMessageView(it) }
+                if (message != null) bindProgress(holder.bubble(BubbleStyle.of(message)), message)
+            }
+        } else if (holder is MessageViewHolder && payloads.isNotEmpty() && payloads.all { it == PAYLOAD_WAITING }) {
+            safeRun(TAG, context) {
+                val message = messages.getOrNull(position - firstMessagePosition)?.let { ChatMessageView(it) }
+                if (message != null) bindHeader(holder.bubble(BubbleStyle.of(message)), message)
+            }
+        } else if (holder is MessageViewHolder && payloads.isNotEmpty() && payloads.all { it == PAYLOAD_AUDIO }) {
+            safeRun(TAG, context) {
+                val message = messages.getOrNull(position - firstMessagePosition)?.let { ChatMessageView(it) }
+                if (message != null) bindAudioState(holder.bubble(BubbleStyle.of(message)), message)
+            }
+        } else {
+            onBindViewHolder(holder, position)
+        }
+    }
+
+    override fun onBindViewHolder(holder: RecyclerView.ViewHolder, position: Int) {
+        when (holder) {
+            is ContinuationViewHolder -> bindContinuationViewHolder(holder, position)
+            is MessageViewHolder -> bindMessage(holder, position)
+        }
+    }
+
+    private fun bindContinuationViewHolder(holder: ContinuationViewHolder, position: Int) {
+        safeRun(TAG, context) {
+            if (!isContinuation(position)) {
+                holder.progressIndicator.visibility = View.GONE
+                holder.textView.text = ""
+                holder.itemView.isClickable = false
+                return@safeRun
+            }
+
+            if (isLoadingMore) {
+                holder.progressIndicator.visibility = View.VISIBLE
+                holder.itemView.isClickable = false
+                holder.textView.text = context.getString(R.string.loading_messages)
+            } else {
+                holder.progressIndicator.visibility = View.GONE
+
+                if (hasLoadedAll) {
+                    holder.textView.text = context.getString(R.string.no_more_messages)
+                    holder.itemView.isClickable = false
+                } else {
+                    val remainingText = if (remainingMessages > 0) {
+                        val nextLoad = minOf(Constants.MESSAGES_LIMIT, remainingMessages)
+                        val remainingFormatted = when {
+                            remainingMessages > 1000 -> "${remainingMessages / 1000}k+"
+                            remainingMessages > 100 -> "~${remainingMessages}"
+                            else -> "$remainingMessages"
+                        }
+
+                        if (nextLoad == remainingMessages) {
+                            if (nextLoad == 1)
+                                context.getString(R.string.load_last_message)
+                            else
+                                context.getString(R.string.load_last_with_count, nextLoad)
+                        } else {
+                            context.getString(R.string.load_more_with_count, nextLoad, remainingMessages)
+                        }
+                    } else {
+                        context.getString(R.string.load_more_messages)
+                    }
+
+                    holder.textView.text = remainingText
+                    holder.itemView.isClickable = true
+                }
+            }
+
+            holder.itemView.setOnClickListener {
+                if (!isLoadingMore && !hasLoadedAll) {
+                    onLoadMoreClick()
+                    isLoadingMore = true
+                    holder.progressIndicator.visibility = View.VISIBLE
+                    holder.textView.text = context.getString(R.string.loading_messages)
+                    holder.itemView.isClickable = false
+                }
+            }
+        }
+    }
+
+
+    private fun bindMessage(holder: MessageViewHolder, position: Int) {
+        safeRun(TAG, context) {
+            val stored = messages.getOrNull(position - firstMessagePosition)
+            if (stored == null) {
+                holder.hideAll()
+                return@safeRun
+            }
+            val message = ChatMessageView(stored)
+            if (message.call != null) {
+                holder.hideAll()
+                bindCall(holder.callLine, message)
+                return@safeRun
+            }
+            val bubble = holder.show(BubbleStyle.of(message))
+
+            bindHeader(bubble, message)
+            when {
+                message.isAudio -> bindAudio(bubble, message)
+                (message.isImage || message.isVideo) && bindImage(bubble, message) -> Unit
+                else -> bindText(bubble, message, textOf(message))
+            }
+            bindProgress(bubble, message)
+            bindFooter(bubble, message)
+        }
+    }
+
+    private fun bindCall(view: TextView, message: ChatMessageView) {
+        val sign = if (message.call?.isMissed == true) "📵" else "📞"
+        view.text = "$sign ${message.message.text} · ${formatTimestamp(message.message.timestamp)}"
+        view.textSize = regularFontSize
+        view.visibility = View.VISIBLE
+        view.setOnLongClickListener { onMessageLongClick(message.message); true }
+    }
+
+    /** Times and encryption */
+    private fun bindHeader(bubble: MessageBubble, message: ChatMessageView) {
+        val received = formatTimestamp(message.message.timestamp)
+        if (message.isOutgoing) {
+            val waiting = if (message.isWaiting) waitingText(message.message.id) else null
+            if (waiting != null) shownWaiting[message.message.id] = waiting
+            bubble.sentTime.setTextOrHide(if (waiting != null) "$waiting · $received" else received)
+        } else {
+            val sent = message.message.trans_timestamp.takeIf { it > 0 }?.let { formatTimestamp(it) } ?: received
+            bubble.sentTime.setTextOrHide(sent)
+            bubble.receivedTime?.setTextOrHide(if (received != sent) received else "")
+        }
+        val isPlain = bubble.style == BubbleStyle.IN_PLAIN || bubble.style == BubbleStyle.OUT_PLAIN
+        bubble.indicator.setTextOrHide(if (isPlain) "⚠️" else message.indicator)
+    }
+
+    private fun textOf(message: ChatMessageView): String {
+        val text = message.message.text
+        // The warnings are only displayed: the stored text is not changed
+        return when {
+            !message.isOutgoing && message.unreadable == "sisa" ->
+                context.getString(R.string.message_encrypted_unreadable_warning)
+            !message.isOutgoing && message.unreadable == "true" ->
+                context.getString(R.string.message_unreadable_warning)
+            !message.isOutgoing && message.isUnprotected ->
+                context.getString(R.string.message_not_protected_warning) + "\n\n" + text
+            message.transferStatus == "incomplete" ->
+                context.getString(R.string.file_incomplete, message.fileName) + "\n" +
+                    context.getString(R.string.file_incomplete_details, message.missingChunks, message.totalChunks)
+            message.transferStatus == "transferring" ->
+                withoutProgress(text) + " [${message.transferProgress}%]"
+            // A file sent without comment has no text: say at least which file it is
+            message.isFile && message.isOutgoing && text.isBlank() ->
+                "📄 ${message.fileName}" + if (message.fileSize > 0) " (${formatSize(message.fileSize)})" else ""
+            message.isFile -> ChatMessageView.hideFileId(text)
+            else -> text
+        }
+    }
+
+    private fun bindText(bubble: MessageBubble, message: ChatMessageView, fullText: String) {
+        val text = fullText.trim()
+        val view = bubble.text
+        view.text = makeLinksClickable(text, message.isOutgoing)
+        view.movementMethod = LinkMovementMethod.getInstance()
+        view.textSize = regularFontSize
+
+        // Pure emoticon OR short text (<=3 chars)
+        if (text.isNotEmpty() && (isPureEmoticon(text) || text.length <= 3)) {
+            view.textSize = EMOTICON_FONT_SIZE
+            view.setTextColor((if (isDarkTheme()) "#cccccc" else "#333333").toColorInt())
+            bubble.removeFrame()
+        }
+
+        view.setOnClickListener { if (!message.isOutgoing) files.open(message) }
+        view.setOnLongClickListener { onMessageLongClick(message.message); true }
+    }
+
+    /** Only the photo (or the first picture of the video), and the comment if there is one. False if not possible. */
+    private fun bindImage(bubble: MessageBubble, message: ChatMessageView): Boolean {
+        val isShown = previews.show(message, bubble) { bindText(bubble, message, textOf(message)) }
+        if (!isShown) return false
+
+        bubble.setBubblePadding(4)
+        bindComment(bubble, message)
+        bubble.image.setOnClickListener { files.open(message) }
+        bubble.image.setOnLongClickListener { onMessageLongClick(message.message); true }
+        return true
+    }
+
+    private fun bindAudio(bubble: MessageBubble, message: ChatMessageView) {
+        bindComment(bubble, message)
+        bubble.audio.visibility = View.VISIBLE
+        bindAudioState(bubble, message)
+        for (view in listOf(bubble.audioButton, bubble.audioLabel)) {
+            view.setOnClickListener { files.playAudio(message) }
+            view.setOnLongClickListener { onMessageLongClick(message.message); true }
+        }
+    }
+
+    private fun bindAudioState(bubble: MessageBubble, message: ChatMessageView) {
+        val isPlaying = audio.isPlaying(message.message.id)
+        bubble.audioButton.setImageResource(if (isPlaying) R.drawable.ic_stop_circle else R.drawable.ic_play_circle)
+        val progress = if (isPlaying) audio.progress() else null
+        bubble.audioLabel.text = "🎵 " +
+            if (progress != null) minutes(progress.first) + " / " + minutes(progress.second)
+            else context.getString(R.string.audiofile_here) + "..."
+    }
+
+    private fun minutes(millis: Int): String {
+        val seconds = millis / 1000
+        return String.format(Locale.getDefault(), "%d:%02d", seconds / 60, seconds % 60)
+    }
+
+    private var audioClock: Job? = null
+
+    private fun showAudioState(messageId: Long) {
+        fun draw() {
+            val index = messages.indexOfFirst { it.id == messageId }
+            if (index >= 0) notifyItemChanged(index + firstMessagePosition, PAYLOAD_AUDIO)
+        }
+        draw()
+        audioClock?.cancel()
+        if (!audio.isPlaying(messageId)) return
+        audioClock = adapterScope.launch {
+            while (true) {
+                delay(500)
+                draw()
+            }
+        }
+    }
+
+    fun stopAudio() = audio.stop()
+
+    // ========== SAVE AS ==========
+
+    var onSaveAs: (name: String, file: ChatFile) -> Unit
+        get() = files.onSaveAs
+        set(value) { files.onSaveAs = value }
+
+    fun saveAs(message: ChatMessage) = files.saveAs(ChatMessageView(message))
+
+    private fun bindComment(bubble: MessageBubble, message: ChatMessageView) {
+        if (message.comment.isBlank()) {
+            bubble.text.visibility = View.GONE
+            return
+        }
+        bubble.text.text = makeLinksClickable(message.comment, message.isOutgoing)
+        bubble.text.movementMethod = LinkMovementMethod.getInstance()
+        bubble.text.textSize = regularFontSize
+        bubble.text.setOnLongClickListener { onMessageLongClick(message.message); true }
+    }
+
+    /** While a file is arriving: the bar, how much is here and how much is missing */
+    private fun bindProgress(bubble: MessageBubble, message: ChatMessageView) {
+        val bar = bubble.progress ?: return
+        if (message.transferStatus != "waiting") return
+
+        val state = IncomingProgress.of(message.message.id)
+        val isInterrupted = isInterrupted(message.message)
+        val text = transferText(message.message)
+        shownTransfers[message.message.id] = text
+        bubble.text.text = text
+
+        // Nothing is known about this file any more, for example after a restart of the app
+        if (state == null && isInterrupted) {
+            bar.visibility = View.GONE
+            bubble.percentage?.visibility = View.GONE
+            return
+        }
+        val orange = ContextCompat.getColor(context, R.color.plaintext_incoming)
+        bar.progressTintList = android.content.res.ColorStateList.valueOf(orange)
+        bar.indeterminateTintList = android.content.res.ColorStateList.valueOf(orange)
+        bar.visibility = View.VISIBLE
+        bar.isIndeterminate = state == null
+        if (state != null) {
+            bar.progress = state.percent
+            bubble.percentage?.setTextOrHide("${state.percent}%")
+            bubble.percentage?.setTextColor(orange)
+        }
+    }
+
+    /** Name of the file, how much is here, how much is missing, speed */
+    private fun transferText(message: ChatMessage): String {
+        val isInterrupted = isInterrupted(message)
+        val amount = IncomingProgress.of(message.id)?.let {
+            context.getString(R.string.transfer_amount,
+                formatSize(it.received), formatSize(it.total), formatSize(it.missing))
+        }
+        val speed = IncomingProgress.speedOf(message.id)?.takeIf { !isInterrupted }?.let { formatSpeed(it) }
+        return listOfNotNull(
+            message.text.substringBefore('\n'),
+            if (isInterrupted) context.getString(R.string.transfer_interrupted) else null,
+            listOfNotNull(amount, speed).joinToString(" · ").ifEmpty { null }
+        ).joinToString("\n")
+    }
+
+    /** In bits, as usual for networks: 1 kbit = 1000 bits */
+    private fun formatSpeed(bytesPerSecond: Long): String {
+        val kilobits = bytesPerSecond * 8 / 1000.0
+        return if (kilobits < 1000) String.format(Locale.getDefault(), "%.0f kbit/s", kilobits)
+        else String.format(Locale.getDefault(), "%.1f Mbit/s", kilobits / 1000)
+    }
+
+    private fun isInterrupted(message: ChatMessage): Boolean {
+        val lastNews = IncomingProgress.of(message.id)?.updatedAt ?: message.timestamp
+        return System.currentTimeMillis() - lastNews > IncomingProgress.SILENCE_LIMIT_MS
+    }
+
+    /** What the arriving files show now */
+    private val shownTransfers = mutableMapOf<Long, String>()
+
+    private val shownWaiting = mutableMapOf<Long, String>()
+
+    /** Above our file, from the moment when it is written to the moment when it has left */
+    private fun waitingText(messageId: Long): String {
+        val percent = FileTransferManager.getInstance(context).waitingPercent(messageId)
+            ?: return "🕓 " + context.getString(R.string.file_waiting)
+        return "📤 " + context.getString(R.string.file_leaving) + " $percent%"
+    }
+
+    /** Called regularly while the chat is visible: changes only the rows that show something old */
+    fun refreshTransfers() {
+        messages.forEachIndexed { index, message ->
+            val metadata = message.metadata ?: return@forEachIndexed
+            if (metadata[ChatMessageView.KEY_WAITING] == "true") {
+                val shown = shownWaiting[message.id] ?: return@forEachIndexed
+                if (shown != waitingText(message.id)) notifyItemChanged(index + firstMessagePosition, PAYLOAD_WAITING)
+                return@forEachIndexed
+            }
+            if (metadata["type"] != "webrtc_pseudo" || metadata["status"] != "waiting") return@forEachIndexed
+            val shown = shownTransfers[message.id] ?: return@forEachIndexed
+            if (shown != transferText(message)) notifyItemChanged(index + firstMessagePosition, PAYLOAD_TRANSFER)
+        }
+    }
+
+    /** Relay and receipt */
+    private fun bindFooter(bubble: MessageBubble, message: ChatMessageView) {
+        bubble.resetFooter()
+        // Seen implies deciphered, and deciphered implies arrived: green, blue, orange
+        val isSeen = message.isSeen && prefs.tellSeen && bubble.receiptSeen != null
+        val hasReceipt = (message.receipt != null || isSeen) && bubble.receiptStatus != null
+        if (message.isRelay || hasReceipt) bubble.footer?.visibility = View.VISIBLE
+        if (message.isRelay) bubble.logistics?.setTextOrHide(RELAY_SIGN)
+        if (!hasReceipt) return
+
+        bubble.receiptArrived?.visibility = View.VISIBLE
+        bubble.receiptArrived?.setImageResource(R.drawable.ic_check_green)
+        if (message.receipt != null) message.receiptTime?.let { bubble.receiptTime?.setTextOrHide(formatShortTime(it)) }
+        if (isSeen) bubble.receiptSeen?.visibility = View.VISIBLE
+        val icon = when {
+            isSeen || message.receipt == "OK" -> R.drawable.ic_check_blue
+            message.receipt == "NOK" -> R.drawable.ic_cross_red
+            else -> return
+        }
+        bubble.receiptStatus?.visibility = View.VISIBLE
+        bubble.receiptStatus?.setImageResource(icon)
+    }
+
+    // ========== TEXT ==========
+
+    private fun withoutProgress(text: String): String = text.replace(Regex(" \\[\\d+%\\]"), "")
+
+    private fun formatSize(bytes: Long): String = when {
+        bytes < 1024 -> "$bytes B"
+        bytes < 1024 * 1024 -> "${bytes / 1024} KB"
+        else -> String.format(Locale.getDefault(), "%.1f MB", bytes / (1024.0 * 1024.0))
+    }
+
+    private fun isDarkTheme(): Boolean =
+        context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK == Configuration.UI_MODE_NIGHT_YES
+
+    private fun makeLinksClickable(text: String, isOutGoing: Boolean): SpannableString {
         val spannableString = SpannableString(text)
         val urlPattern = Pattern.compile(
             "(https?://(?:www\\.|(?!www))[a-zA-Z0-9][a-zA-Z0-9-]+[a-zA-Z0-9]\\.[^\\s]{2,}|www\\.[a-zA-Z0-9][a-zA-Z0-9-]+[a-zA-Z0-9]\\.[^\\s]{2,}|https?://(?:www\\.|(?!www))[a-zA-Z0-9]+\\.[^\\s]{2,}|www\\.[a-zA-Z0-9]+\\.[^\\s]{2,})",
@@ -642,11 +683,24 @@ class ChatMessagesAdapter(
 
             val clickableSpan = object : ClickableSpan() {
                 override fun onClick(widget: View) {
-                    val intent = Intent(
-                        Intent.ACTION_VIEW,
-                        Uri.parse(if (url.startsWith("http")) url else "http://$url")
-                    )
-                    context.startActivity(intent)
+                    safeRun(TAG, context) {
+                        val intent = Intent(
+                            Intent.ACTION_VIEW,
+                            Uri.parse(if (url.startsWith("http")) url else "http://$url")
+                        )
+                        context.startActivity(intent)
+                    }
+                }
+
+                // ✅ Add this to set the link color to BLACK
+                override fun updateDrawState(ds: android.text.TextPaint) {
+                    super.updateDrawState(ds)
+
+                    if (isOutGoing)
+                        ds.color = ContextCompat.getColor(context, android.R.color.white)
+                    else
+                        ds.color = ContextCompat.getColor(context, android.R.color.black)
+                    ds.isUnderlineText = true
                 }
             }
 
@@ -672,6 +726,8 @@ class ChatMessagesAdapter(
         }
     }
 
+
+
     private fun formatShortTime(timestamp: Long): String {
         val date = Date(timestamp)
         val now = Date()
@@ -682,5 +738,28 @@ class ChatMessagesAdapter(
         } else {
             SimpleDateFormat("dd/MM HH:mm", Locale.getDefault()).format(date)
         }
+    }
+
+    private fun isPureEmoticon(trimmed: String): Boolean {
+
+        if (trimmed.isEmpty() || trimmed.contains(" ")) return false
+        if (trimmed.length > 20) return false
+
+        // Check for presence of emoji characters (not just any Unicode)
+        val hasEmoji = trimmed.codePoints().anyMatch { cp ->
+            // Emoji ranges
+            (cp in 0x1F600..0x1F64F) ||  // Emoticons
+                    (cp in 0x1F300..0x1F5FF) ||  // Misc Symbols and Pictographs
+                    (cp in 0x1F680..0x1F6FF) ||  // Transport and Map
+                    (cp in 0x1F1E6..0x1F1FF) ||  // Flags
+                    (cp in 0x2600..0x26FF)   ||  // Misc symbols
+                    (cp in 0x2700..0x27BF)   ||  // Dingbats
+                    (cp in 0xFE00..0xFE0F)   ||  // Variation Selectors
+                    (cp in 0x1F900..0x1F9FF) ||  // Supplemental Symbols
+                    (cp in 0x1FA00..0x1FA6F) ||  // Chess Symbols
+                    (cp in 0x1FA70..0x1FAFF)     // Symbols Extended-A
+        }
+
+        return hasEmoji
     }
 }

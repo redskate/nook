@@ -6,11 +6,9 @@ object Constants {
     //////////////////////////////////////////////////////
     // 🔴 CENTRALIZED VERSIONING - Edit only these values
     const val VERSION_MAJOR = 1
-    const val VERSION_MINOR = 7
-    const val VERSION_PATCH = 8 // Sending own location to partner
-    const val VERSION_CODE = 297
-
-    const val FILE_PICKER_REQUEST_CODE = 3001
+    const val VERSION_MINOR = 9
+    const val VERSION_PATCH = 126 // Phone call me back in n minutes
+    const val VERSION_CODE = 426
 
     // Computed version name (DO NOT EDIT DIRECTLY)
     const val VERSION_NAME = "$VERSION_MAJOR.$VERSION_MINOR.$VERSION_PATCH.$VERSION_CODE"
@@ -23,7 +21,7 @@ object Constants {
     const val KEY_PURE_SMS_MODE = "pure_sms_mode"
 
     // This is the only "brand" I have:
-    const val COPYRIGHT = "©2026 semweb.solutions"
+    const val COPYRIGHT = "©2027 semweb.solutions"
     const val VISITME = "https://semweb.solutions/nook"
 
     // App Protection Constants
@@ -36,6 +34,7 @@ object Constants {
     const val KEY_APP_PROTECTION_LOCK_UNTIL = "app_protection_lock_until"
     const val MAX_PASSWORD_ATTEMPTS = 5 // retries
     const val LOCK_DURATION_MINUTES = 5 // block minutes after failed attempts
+    const val KEY_MY_PHONE_NUMBER = "my_phone_number"
 
     const val mainpackage = "solutions.semweb.nook"
 
@@ -138,4 +137,23 @@ object Constants {
     const val KEY_SMS_LOOPBACK_MODE = "sms_loopback_mode"
     const val SMS_LOOPBACK_DELAY = 500L // 500ms delay
 
+    // WebRTC File Transfer Signaling - Compact format
+    // Format: 📁IP:PORT+FILENAME+SIZE
+    // Example: 📁192.168.1.100:54321+photo.jpg+1048576
+    const val WEBRTC_SIGNAL_PREFIX = "📁"  // Single character for file transfer
+    const val WEBRTC_SIGNAL_SEPARATOR = "+"
+
+    // Alternative: Use a non-emoji character for better compatibility
+    // const val WEBRTC_SIGNAL_PREFIX = "␁"  // ASCII SOH character (very compact)
+    // const val WEBRTC_SIGNAL_PREFIX = "🔗"  // Less compact but more readable
+
+    // Signaling timeout in seconds
+    const val WEBRTC_SIGNAL_TIMEOUT_SECONDS = 30
+
+    // Max retries for signaling
+    const val WEBRTC_SIGNAL_MAX_RETRIES = 2
+
+    // App icon badge for unread messages
+    const val BADGE_NOTIFICATION_CHANNEL_ID = "NooKBadge"
+    const val BADGE_NOTIFICATION_ID = 999
 }

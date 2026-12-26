@@ -5,6 +5,7 @@ import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
 import solutions.semweb.nook.crypto.EncryptionVerifier
+import solutions.semweb.nook.safeRun
 import java.util.UUID
 
 @Entity(
@@ -46,6 +47,8 @@ data class DecodedMessageEntity(
     val updatedAt: Long = System.currentTimeMillis()
 ) {
     companion object {
+        private const val TAG = "DecodedMessageEntity"
+
         fun fromDomain(
             originalMessage: String,
             decodedMessage: String,
@@ -137,10 +140,12 @@ data class DecodedMessageEntity(
                 DecryptionValidator.safeDecryptOptional(it, "additionalInfo", context, "DecodedMessage")
             }
         }?.let { json ->
-            try {
+            safeRun(
+                tag = TAG,
+                context = context,
+                defaultValue = null
+            ) {
                 com.google.gson.Gson().fromJson(json, Map::class.java) as Map<String, Any>
-            } catch (e: Exception) {
-                null
             }
         }
 

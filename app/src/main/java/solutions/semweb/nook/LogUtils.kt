@@ -23,26 +23,34 @@ object LogUtils {
 
         // Save in SharedPreferences
         context?.let {
-            try {
+            safeRun(
+                tag = "LogUtils",
+                context = it,
+                onError = { e ->
+                    Log.e(DEFAULT_TAG, "Error updating logging", e)
+                }
+            ) {
                 val prefs = SharedPreferencesManager.getInstance(it)
                 prefs.putBoolean(Constants.KEY_LOG_ENABLED, enabled)
 
                 // Save also in database via DatabaseActor (in background)
                 Thread {
-                    try {
+                    safeRun(
+                        tag = "LogUtils",
+                        context = it,
+                        onError = { e ->
+                            Log.e(DEFAULT_TAG, "❌ Errore salvataggio log setting nel database", e)
+                        }
+                    ) {
                         runBlocking {
                             DatabaseActor.getInstance(it)
                                 .saveSetting(Constants.KEY_LOG_ENABLED, enabled.toString(), "boolean")
                         }
                         Log.d(DEFAULT_TAG, "✅ Log setting saved in database: $enabled")
-                    } catch (e: Exception) {
-                        Log.e(DEFAULT_TAG, "❌ Errore salvataggio log setting nel database", e)
                     }
                 }.start()
 
                 d(null, "LogUtils", "Logging updated to: $enabled")
-            } catch (e: Exception) {
-                Log.e(DEFAULT_TAG, "Error updating logging", e)
             }
         }
     }
@@ -150,17 +158,21 @@ object LogUtils {
     }
 
     private fun getCallerClassName(): String {
-        return try {
+        return safeRun(
+            tag = "LogUtils",
+            defaultValue = DEFAULT_TAG,
+            onError = { e ->
+                // Silent here - avoid recustion
+            }
+        ) {
             val stackTrace = Thread.currentThread().stackTrace
             // Search for the first class not LogUtils
             for (i in 4 until stackTrace.size.coerceAtMost(8)) {
                 val className = stackTrace[i].className
                 if (!className.contains("LogUtils")) {
-                    return className.substringAfterLast(".")
+                    return@safeRun className.substringAfterLast(".")
                 }
             }
-            DEFAULT_TAG
-        } catch (e: Exception) {
             DEFAULT_TAG
         }
     }

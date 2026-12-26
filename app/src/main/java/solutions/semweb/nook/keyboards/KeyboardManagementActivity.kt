@@ -17,8 +17,15 @@ import androidx.recyclerview.widget.RecyclerView
 import solutions.semweb.nook.LogUtils
 import solutions.semweb.nook.MainActivity
 import solutions.semweb.nook.R
+import solutions.semweb.nook.safeRun
 
 class KeyboardManagementActivity : AppCompatActivity() {
+
+    companion object {
+        private const val TAG = "KeyboardManagementActivity"
+    }
+
+    private val context = this
 
     private lateinit var keyboardSafetyManager: KeyboardSafetyManager
     private lateinit var adapter: KeyboardListAdapter
@@ -217,7 +224,11 @@ class KeyboardManagementActivity : AppCompatActivity() {
     private fun getAllInstalledKeyboards(): List<Pair<String, String>> {
         val keyboards = mutableListOf<Pair<String, String>>()
 
-        try {
+        safeRun(TAG, context,
+            onError = { e ->
+                LogUtils.e(this, "KeyboardManagement", getString(R.string.error_reading_installed_keyboards), e)
+            }
+        ) {
             val imeList = Settings.Secure.getString(
                 contentResolver,
                 Settings.Secure.ENABLED_INPUT_METHODS
@@ -230,8 +241,6 @@ class KeyboardManagementActivity : AppCompatActivity() {
                     keyboards.add(packageId to name)
                 }
             }
-        } catch (e: Exception) {
-            LogUtils.e(this, "KeyboardManagement", getString(R.string.error_reading_installed_keyboards), e)
         }
 
         return keyboards.distinctBy { it.first }

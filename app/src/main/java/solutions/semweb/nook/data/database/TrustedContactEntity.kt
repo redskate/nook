@@ -6,7 +6,6 @@ import androidx.room.PrimaryKey
 import solutions.semweb.nook.LogUtils
 import solutions.semweb.nook.TrustedContact
 import solutions.semweb.nook.crypto.EncryptionVerifier
-import java.nio.charset.StandardCharsets
 
 @Entity(tableName = "trusted_contacts")
 data class TrustedContactEntity(
@@ -61,14 +60,5 @@ data class TrustedContactEntity(
             )
         }
 
-        private fun ensureUtf8(input: String): String {
-            return try {
-                // Ensure the string is properly UTF-8 encoded
-                val bytes = input.toByteArray(StandardCharsets.UTF_8)
-                String(bytes, StandardCharsets.UTF_8)
-            } catch (e: Exception) {
-                input
-            }
-        }
     }
 }

@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="12dp"
+    android:height="12dp"
+    android:viewportWidth="12"
+    android:viewportHeight="12">
+
+    <!-- Small message/SMS icon -->
+    <path
+        android:fillColor="#66FFFFFF"
+        android:pathData="M1,2 L11,2 L11,8 L1,8 Z"/>
+
+    <!-- Small triangle for SMS indicator -->
+    <path
+        android:fillColor="#66FFFFFF"
+        android:pathData="M3,8 L6,11 L9,8 Z"/>
+
+    <!-- Small dot for SMS -->
+    <path
+        android:fillColor="#80FFFFFF"
+        android:pathData="M5,4.5m-0.5,0a0.5,0.5 0,1 1,1 0a0.5,0.5 0,1 1,-1 0"/>
+    <path
+        android:fillColor="#80FFFFFF"
+        android:pathData="M6.5,4.5m-0.5,0a0.5,0.5 0,1 1,1 0a0.5,0.5 0,1 1,-1 0"/>
+    <path
+        android:fillColor="#80FFFFFF"
+        android:pathData="M8,4.5m-0.5,0a0.5,0.5 0,1 1,1 0a0.5,0.5 0,1 1,-1 0"/>
+</vector>

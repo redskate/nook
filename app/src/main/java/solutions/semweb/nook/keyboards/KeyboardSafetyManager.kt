@@ -18,6 +18,7 @@ import solutions.semweb.nook.LogUtils
 import solutions.semweb.nook.MainActivity
 import solutions.semweb.nook.R
 import solutions.semweb.nook.SharedPreferencesManager
+import solutions.semweb.nook.safeRun
 import java.lang.reflect.Type
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -58,6 +59,7 @@ class KeyboardSafetyManager(private val context: Context) {
         IGNORED
     }
     companion object {
+        private const val TAG = "KeyboardSafetyManager"
         private const val PREF_KEY_FIRST_KEYBOARD_CHECK = "first_keyboard_check_done"
         private const val PREF_KEY_LAST_KEYBOARD_ID = "detected_keyboard_id"
         private const val PREF_KEY_REMOVED_DEFAULT_KEYBOARDS = "removed_default_keyboards"
@@ -226,7 +228,7 @@ class KeyboardSafetyManager(private val context: Context) {
         keyboardName: String,
         showUserOptions: Boolean = true
     ) {
-        try {
+        safeRun(tag = TAG, context = context) {
             val title = if (isBlacklisted) {
                 context.getString(R.string.keyboard_security_alert_blacklisted_title)
             } else {
@@ -265,9 +267,6 @@ class KeyboardSafetyManager(private val context: Context) {
             }
 
             alertDialog.show()
-
-        } catch (e: Exception) {
-            // Fallback
         }
     }
 
@@ -357,12 +356,10 @@ class KeyboardSafetyManager(private val context: Context) {
     }
 
     private fun notifyWhitelistChanged() {
-        try {
+        safeRun(tag = TAG, context = context) {
             val intent = Intent(Constants.mainpackage+".KEYBOARD_WHITELIST_CHANGED")
             // Per Android 13+ (API 33+), non esportare il receiver
             context.sendBroadcast(intent)
-        } catch (e: Exception) {
-            LogUtils.e(context, "KeyboardSafetyManager", "Error Keyboards Whitelist Notification", e)
         }
     }
 
@@ -453,15 +450,13 @@ class KeyboardSafetyManager(private val context: Context) {
     }
 
     public fun getCurrentKeyboardId(): String? {
-        return try {
+        return safeRun(tag = TAG, context = context, defaultValue=null) {
             Settings.Secure.getString(
                 context.contentResolver,
                 Settings.Secure.DEFAULT_INPUT_METHOD
             )?.let { defaultInputMethod ->
                 defaultInputMethod.split("/").firstOrNull()
             }
-        } catch (e: Exception) {
-            null
         }
     }
 
@@ -480,11 +475,9 @@ class KeyboardSafetyManager(private val context: Context) {
     }
 
     fun cleanup() {
-        keyboardChangeReceiver?.let {
-            try {
-                context.unregisterReceiver(it)
-            } catch (e: Exception) {
-                // Ignore if not registered
+        keyboardChangeReceiver?.let { receiver ->
+            safeRun(tag = TAG, context = context) {
+                context.unregisterReceiver(receiver)
             }
         }
     }
@@ -503,7 +496,7 @@ class KeyboardSafetyManager(private val context: Context) {
 
         val filter = IntentFilter(Constants.ACTION_KEYBOARD_CHANGED)
 
-        try {
+        safeRun(tag = TAG, context = context) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     // Android 13+ (API 33+): requests RECEIVER_EXPORTED or RECEIVER_NOT_EXPORTED
@@ -532,11 +525,9 @@ class KeyboardSafetyManager(private val context: Context) {
                     ContextCompat.RECEIVER_NOT_EXPORTED
                 )
             }
-
-            LogUtils.d(context, "KeyboardSafetyManager", "Receiver per cambiamenti tastiera registrato")
-        } catch (e: Exception) {
-            LogUtils.e(context, "KeyboardSafetyManager", "Errore registrazione receiver", e)
         }
+
+        LogUtils.d(context, "KeyboardSafetyManager", "Receiver per cambiamenti tastiera registrato")
     }
 
     fun removeKeyboardCompletely(packageId: String) {

@@ -10,12 +10,11 @@
     <LinearLayout
         android:id="@+id/chat_toolbar"
         android:layout_width="match_parent"
-        android:layout_height="56dp"
+        android:layout_height="54dp"
         android:background="@color/middle_green"
         android:gravity="center_vertical"
         android:paddingStart="16dp"
         android:paddingEnd="16dp"
-        android:elevation="4dp"
         android:orientation="horizontal">
 
         <ImageView
@@ -39,7 +38,7 @@
 
 
         <ImageButton
-            android:id="@+id/reset_default_button"
+            android:id="@+id/chat_menu_button"
             android:layout_width="24dp"
             android:layout_height="24dp"
             android:layout_marginStart="8dp"
@@ -61,6 +60,18 @@
             android:layout_marginStart="16dp"
             android:clickable="true"
             android:focusable="true"/>
+
+        <ImageButton
+            android:id="@+id/call_button"
+            android:layout_width="32dp"
+            android:layout_height="32dp"
+            android:layout_marginStart="6dp"
+            android:background="?android:attr/selectableItemBackgroundBorderless"
+            android:contentDescription="@string/call_start"
+            android:padding="4dp"
+            android:scaleType="fitCenter"
+            android:src="@drawable/ic_call"
+            android:visibility="gone" />
 
         <ImageButton
             android:id="@+id/sort_order_button"
@@ -94,6 +105,19 @@
 
     </LinearLayout>
 
+    <TextView
+        android:id="@+id/logistics_status_line"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/light_green"
+        android:gravity="center"
+        android:paddingBottom="4dp"
+        android:paddingStart="4dp"
+        android:paddingEnd="4dp"
+        android:textSize="8sp"
+        android:textColor="@android:color/white"
+        android:visibility="gone" />
+
     <!-- SwipeRefreshLayout per gestura pull-to-refresh -->
     <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
         android:id="@+id/swipe_refresh_layout"
@@ -106,9 +130,103 @@
             android:id="@+id/chat_recycler_view"
             android:layout_width="match_parent"
             android:layout_height="match_parent"
-            android:padding="4dp"/>
+            android:padding="2dp"/>
 
     </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
+
+    <!-- Opened by the + button when the relay is active (blue bar). In a row of its own, so the text field keeps its width.
+         With all the buttons hidden it takes no space. -->
+    <LinearLayout
+        android:id="@+id/actions_row"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="#F5F5F5"
+        android:gravity="end"
+        android:orientation="horizontal"
+        android:paddingEnd="2dp">
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/send_vocalm"
+            android:layout_width="52dp"
+            android:layout_height="50dp"
+            android:layout_marginStart="6dp"
+            android:text="🎤"
+            android:paddingStart="0dp"
+            android:paddingEnd="0dp"
+            android:paddingLeft="0dp"
+            android:paddingRight="0dp"
+            app:iconPadding="0dp"
+            android:textSize="18sp"
+            app:cornerRadius="28dp"
+            android:visibility="gone"
+            android:backgroundTint="@color/white"/>
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/send_photo"
+            android:layout_width="52dp"
+            android:layout_height="50dp"
+            android:layout_marginStart="6dp"
+            android:text="📷"
+            android:contentDescription="@string/photo_message"
+            android:paddingStart="0dp"
+            android:paddingEnd="0dp"
+            android:paddingLeft="0dp"
+            android:paddingRight="0dp"
+            app:iconPadding="0dp"
+            android:textSize="18sp"
+            app:cornerRadius="28dp"
+            android:visibility="gone"
+            android:backgroundTint="@color/white"/>
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/send_video"
+            android:layout_width="52dp"
+            android:layout_height="50dp"
+            android:layout_marginStart="6dp"
+            android:text="🎥"
+            android:contentDescription="@string/video_message"
+            android:paddingStart="0dp"
+            android:paddingEnd="0dp"
+            android:paddingLeft="0dp"
+            android:paddingRight="0dp"
+            app:iconPadding="0dp"
+            android:textSize="18sp"
+            app:cornerRadius="28dp"
+            android:visibility="gone"
+            android:backgroundTint="@color/white"/>
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/send_file"
+            android:layout_width="52dp"
+            android:layout_height="50dp"
+            android:layout_marginStart="6dp"
+            android:text="📎"
+            android:paddingStart="0dp"
+            android:paddingEnd="0dp"
+            android:paddingLeft="0dp"
+            android:paddingRight="0dp"
+            app:iconPadding="0dp"
+            android:textSize="16sp"
+            app:cornerRadius="28dp"
+            android:visibility="gone"
+            android:backgroundTint="@color/black"/>
+
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/send_position"
+            android:layout_width="52dp"
+            android:layout_height="50dp"
+            android:layout_marginStart="6dp"
+            android:text="📍"
+            android:paddingStart="0dp"
+            android:paddingEnd="0dp"
+            android:paddingLeft="0dp"
+            android:paddingRight="0dp"
+            app:iconPadding="0dp"
+            android:textSize="18sp"
+            app:cornerRadius="28dp"
+            android:visibility="gone"
+            android:backgroundTint="@color/white"/>
+    </LinearLayout>
 
     <!-- Input messaggio -->
     <LinearLayout
@@ -148,6 +266,23 @@
             app:cornerRadius="28dp"
             android:backgroundTint="@color/middle_green"/>
 
+        <!-- Without the relay it is the only action: beside the text field, as always -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/send_position_inline"
+            android:layout_width="40dp"
+            android:layout_height="50dp"
+            android:layout_marginStart="2dp"
+            android:text="📍"
+            android:paddingStart="0dp"
+            android:paddingEnd="0dp"
+            android:paddingLeft="0dp"
+            android:paddingRight="0dp"
+            app:iconPadding="0dp"
+            android:textSize="18sp"
+            app:cornerRadius="28dp"
+            android:visibility="gone"
+            android:backgroundTint="@color/white"/>
+
         <!-- Toggle button (expands/collapses the action buttons) -->
         <com.google.android.material.button.MaterialButton
             android:id="@+id/toggle_actions_button"
@@ -165,54 +300,19 @@
             android:backgroundTint="@color/light_green"
             android:contentDescription="Toggle action buttons"/>
 
-        <!-- initially hidden buttons -->
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/send_vocalm"
-            android:layout_width="40dp"
-            android:layout_height="50dp"
-            android:layout_marginStart="2dp"
-            android:text="🎤"
-            android:paddingStart="0dp"
-            android:paddingEnd="0dp"
-            android:paddingLeft="0dp"
-            android:paddingRight="0dp"
-            app:iconPadding="0dp"
-            android:textSize="18sp"
-            app:cornerRadius="28dp"
-            android:visibility="gone"
-            android:backgroundTint="@color/white"/>
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/send_file"
-            android:layout_width="40dp"
-            android:layout_height="50dp"
-            android:layout_marginStart="2dp"
-            android:text="📎"
-            android:paddingStart="0dp"
-            android:paddingEnd="0dp"
-            android:paddingLeft="0dp"
-            android:paddingRight="0dp"
-            app:iconPadding="0dp"
-            android:textSize="16sp"
-            app:cornerRadius="28dp"
-            android:visibility="gone"
-            android:backgroundTint="@color/black"/>
-
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/send_position"
-            android:layout_width="40dp"
-            android:layout_height="50dp"
-            android:layout_marginStart="2dp"
-            android:text="📍"
-            android:paddingStart="0dp"
-            android:paddingEnd="0dp"
-            android:paddingLeft="0dp"
-            android:paddingRight="0dp"
-            app:iconPadding="0dp"
-            android:textSize="18sp"
-            app:cornerRadius="28dp"
-            android:visibility="gone"
-            android:backgroundTint="@color/white"/>
     </LinearLayout>
+
+    <TextView
+        android:id="@+id/memory_status_line"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:background="@color/white"
+        android:gravity="center"
+        android:paddingBottom="2dp"
+        android:paddingStart="4dp"
+        android:paddingEnd="4dp"
+        android:textSize="10sp"
+        android:textColor="@android:color/black"
+        android:visibility="gone" />
 
 </LinearLayout>

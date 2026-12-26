@@ -22,8 +22,10 @@ import solutions.semweb.nook.PhoneUtils
 import solutions.semweb.nook.SharedPreferencesManager
 import solutions.semweb.nook.chat.ChatManager
 import solutions.semweb.nook.crypto.BaseXXXUtils
-import solutions.semweb.nook.crypto.CryptoManager
+import solutions.semweb.nook.crypto.EncryptionChecker
 import solutions.semweb.nook.crypto.EncryptionMapper
+import solutions.semweb.nook.safeRun
+import solutions.semweb.nook.safeRunSuspend
 import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
@@ -37,6 +39,8 @@ import java.util.concurrent.atomic.AtomicInteger
 class SMSReceiver : BroadcastReceiver() {
 
     companion object {
+        private const val TAG = "SMSReceiver"
+
         private val processingQueue = ConcurrentLinkedQueue<SmsMessageData>()
         private val isProcessing = AtomicBoolean(false)
         private val queueSize = AtomicInteger(0)
@@ -79,7 +83,7 @@ class SMSReceiver : BroadcastReceiver() {
             // Get next message from queue
             val message = processingQueue.poll() ?: break
 
-            try {
+            safeRunSuspend(TAG, context) {
                 // Process the message (this may be slow due to decryption)
                 processSingleMessage(context, message)
 
@@ -93,9 +97,10 @@ class SMSReceiver : BroadcastReceiver() {
                 // Small delay between messages to prevent overwhelming the system
                 // but still process quickly
                 delay(50) // 50ms between messages
+            }
 
-            } catch (e: Exception) {
-                LogUtils.e(context, Constants.SMSTAG, "❌ Error processing queued SMS", e)
+            // If safeRunSuspend caught an exception, still decrement queue size
+            if (processingQueue.isNotEmpty() || queueSize.get() > 0) {
                 queueSize.decrementAndGet()
             }
         }
@@ -115,7 +120,7 @@ class SMSReceiver : BroadcastReceiver() {
 
         for (pdu in pdus) {
             if (pdu is ByteArray) {
-                try {
+                safeRun(TAG, context) {
                     val smsMessage = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                         SmsMessage.createFromPdu(pdu, format)
                     } else {
@@ -123,8 +128,6 @@ class SMSReceiver : BroadcastReceiver() {
                         SmsMessage.createFromPdu(pdu)
                     }
                     messages.add(smsMessage)
-                } catch (e: Exception) {
-                    LogUtils.e(context, Constants.SMSTAG, "❌ Error extracting PDU", e)
                 }
             }
         }
@@ -143,18 +146,29 @@ class SMSReceiver : BroadcastReceiver() {
         )
     }
 
-    /**
-     * When an SMS is received
-     * 1. check for sender in trusted contacts
-     * 2. if useAllContacts toggle is ON, check sender is in contacts
-     * 3. if should process - add message in conversation
-     * 4. if conversation not exists, create it.
-     */
+    private fun isInContacts(context: Context, phoneNumber: String): Boolean {
+        if (phoneNumber.isBlank()) return false
+
+        return safeRun(TAG, context, defaultValue = false) {
+            val uri = Uri.withAppendedPath(
+                ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
+                Uri.encode(phoneNumber)
+            )
+            context.contentResolver.query(uri,
+                arrayOf(ContactsContract.Contacts._ID),
+                null, null, null)?.use { cursor ->
+                cursor.count > 0
+            } ?: false
+        } ?: false
+    }
+
+    // In SMSReceiver.kt, replace processSingleMessage method:
+
     private suspend fun processSingleMessage(
         context: Context,
         message: SmsMessageData
     ) {
-        withContext(Dispatchers.IO) { // Move heavy operations to IO thread
+        withContext(Dispatchers.IO) {
             val (sender, body, timestamp) = message
 
             LogUtils.d(context, Constants.SMSTAG, "📨 Processing message from $sender")
@@ -190,7 +204,6 @@ class SMSReceiver : BroadcastReceiver() {
                     encoding = Constants.DEFAULT_encoding
                 )
 
-                // Get the newly created conversation
                 conversation = chatManager.getConversation(sender)
 
                 if (conversation == null) {
@@ -200,9 +213,8 @@ class SMSReceiver : BroadcastReceiver() {
                 }
             }
 
-            // Process the message for conversation (existing)
-            if (body.startsWith(Constants.SMS_OBF_PREFIX)) {
-                // Encrypted message - may take time to decrypt
+            // ✅ REFACTORED: Use EncryptionChecker instead of inline logic
+            if (EncryptionChecker.isEncryptedMessage(body)) {
                 processEncryptedMessage(context, message, conversation)
             } else {
                 // Plaintext message - fast path
@@ -214,31 +226,17 @@ class SMSReceiver : BroadcastReceiver() {
                     timestamp = timestamp,
                     usedScheme = EncryptionMapper.ENCRYPTION_TEXT,
                     usedEncodingPassword = conversation.encodingPassword,
+                    usedEncoding = "",
+                    multiPartSize = 1,
+                    decryptionNotes = "",
+                    logistics = "S"
                 )
                 LogUtils.d(context, Constants.SMSTAG, "✅ Saved plaintext message from $sender")
             }
         }
     }
 
-    private fun isInContacts(context: Context, phoneNumber: String): Boolean {
-        if (phoneNumber.isBlank()) return false
-
-        return try {
-            val uri = Uri.withAppendedPath(
-                ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
-                Uri.encode(phoneNumber)
-            )
-            context.contentResolver.query(uri,
-                arrayOf(ContactsContract.Contacts._ID),
-                null, null, null)?.use { cursor ->
-                cursor.count > 0
-            } ?: false
-        } catch (e: Exception) {
-            LogUtils.e(context, Constants.SMSTAG, "Error checking contacts", e)
-            false
-        }
-    }
-
+    // Simplified processEncryptedMessage using EncryptionChecker
     private suspend fun processEncryptedMessage(
         context: Context,
         message: SmsMessageData,
@@ -247,62 +245,34 @@ class SMSReceiver : BroadcastReceiver() {
         val (sender, body, timestamp) = message
         val chatManager = ChatManager(context)
 
-        // Extract timestamp (fast)
-        var (messageWithoutTimestamp, transTimestamp) = extractTimestampFromPrefix(body, conversation.encoding)
+        // ✅ REFACTORED: Use EncryptionChecker for decryption
+        val result = EncryptionChecker.decryptIfNeeded(
+            context = context,
+            body = body,
+            encryptionScheme = conversation.encryptionScheme,
+            encoding = conversation.encoding,
+            encodingPassword = conversation.encodingPassword,
+            phoneNumber = sender,
+            timestamp = timestamp
+        )
 
-        // Try ultima ratio base 256 if non successful:
-        if (messageWithoutTimestamp == body) {
-            val (newMessage, newTimestamp) = extractTimestampFromPrefix(body, EncryptionMapper.ENCODING_BASE256)
-            messageWithoutTimestamp = newMessage
-            transTimestamp = newTimestamp
-        }
+        chatManager.handleIncomingMessage(
+            messageText0 = result.decryptedText,
+            isDecoded = result.isEncrypted && result.usedEncoding != EncryptionMapper.ENCRYPTION_SCHEME_TEXT, // was an encoded one (even with no encryption)
+            conversation,
+            transTimestamp = result.extractedTimestamp ?: -1,
+            timestamp = timestamp,
+            usedScheme = result.usedScheme,
+            usedEncoding = result.usedEncoding,
+            usedEncodingPassword = result.usedEncodingPassword,
+            decryptionNotes = result.decryptionNotes,
+            multiPartSize = 1,
+            logistics = "S",
+        )
 
-        // Decryption (may be slow - run in IO context)
-        val result = withContext(Dispatchers.IO) {
-            CryptoManager.decodeMessage(
-                context,
-                messageWithoutTimestamp,
-                conversation.encryptionScheme,
-                conversation.encoding,
-                conversation.encodingPassword,
-                sender,
-                transTimestamp ?: timestamp
-            )
-        }
-        if (result.success) {
-            val isDefaultUltimaRatio = result.notes.contains("DEFAULT")
-            // set correct enc parameters for fallback case isDefaultUltimaRatio:
-            chatManager.handleIncomingMessage(
-                messageText0 = result.decoded,
-                isDecoded = true, // not sufficient for Default
-                conversation,
-                timestamp = timestamp,
-                transTimestamp = transTimestamp ?: -1,
-                usedScheme = if (isDefaultUltimaRatio) EncryptionMapper.ENCRYPTION_SCHEME_TEXT else conversation.encryptionScheme,
-                usedEncoding = if (isDefaultUltimaRatio) EncryptionMapper.ENCODING_BASE256 else conversation.encoding,
-                usedEncodingPassword = if (isDefaultUltimaRatio) "" else conversation.encodingPassword,
-                decryptionNotes = result.notes,
-                multiPartSize = 1
-            )
-
-            // 🔔 PLAY EXTRA SOUND FOR SUCCESSFULLY DECODED SMS
-            // Only plays if a custom sound is configured (not default)
-            DecodedSmsSoundPlayer.playDecodedSmsSound(context)
-
+        if (result.isEncrypted) {
             LogUtils.d(context, Constants.SMSTAG, "✅ Decrypted and saved message from $sender")
         } else {
-            chatManager.handleIncomingMessage(
-                messageText0 = result.decoded,
-                isDecoded = false,
-                conversation,
-                timestamp = timestamp,
-                transTimestamp = transTimestamp ?: -1,
-                usedScheme = conversation.encryptionScheme,
-                usedEncoding = conversation.encoding,
-                usedEncodingPassword = conversation.encodingPassword,
-                decryptionNotes = result.notes,
-                multiPartSize = 1
-            )
             LogUtils.w(context, Constants.SMSTAG, "❌ Decryption failed for message from $sender")
         }
     }
@@ -315,7 +285,7 @@ class SMSReceiver : BroadcastReceiver() {
         }
     }
 
-    private fun getContactName(context: Context, phoneNumber: String): String? = try {
+    private fun getContactName(context: Context, phoneNumber: String): String? = safeRun(TAG, context, defaultValue=null) {
         val uri = Uri.withAppendedPath(
             ContactsContract.PhoneLookup.CONTENT_FILTER_URI,
             Uri.encode(phoneNumber)
@@ -327,9 +297,6 @@ class SMSReceiver : BroadcastReceiver() {
                 cursor.getString(0)
             } else null
         }
-    } catch (e: Exception) {
-        LogUtils.e(context, Constants.SMSTAG, "Error getting contact name", e)
-        null
     }
 
     private fun extractTimestampFromPrefix(encodedMessage: String, usedEncoding: String): Pair<String, Long?> {
@@ -355,14 +322,11 @@ class SMSReceiver : BroadcastReceiver() {
         val afterPrefix = encodedMessage.substring(prefixLength)
         val timestampPart = afterPrefix.take(timestampWidth)
 
-        return try {
+        return safeRun(TAG, context = null, defaultValue = Pair(encodedMessage, null)) {
             val timestamp = BaseXXXUtils.SecondTimestamp.decodeToLong(timestampPart, timestampWidth, encodingBase)
             val remainingMessage = encodedMessage.substring(0, prefixLength) +
                     afterPrefix.substring(timestampWidth + 1)
             Pair(remainingMessage, timestamp)
-        } catch (e: Exception) {
-            LogUtils.d(null, Constants.SMSTAG, "⚠️ Timestamp extraction failed: ${e.message}")
-            Pair(encodedMessage, null)
         }
     }
 

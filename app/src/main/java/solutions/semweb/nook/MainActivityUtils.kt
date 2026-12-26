@@ -1,13 +1,11 @@
 package solutions.semweb.nook
 
 import android.annotation.SuppressLint
-import android.app.AlarmManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
-import android.content.Context.ALARM_SERVICE
 import android.content.Context.INPUT_METHOD_SERVICE
 import android.content.Context.RECEIVER_EXPORTED
 import android.content.Intent
@@ -38,17 +36,14 @@ import android.widget.Spinner
 import android.widget.TextView
 import androidx.annotation.RequiresApi
 import androidx.appcompat.app.AlertDialog
-import androidx.appcompat.widget.PopupMenu
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
-import kotlinx.coroutines.runBlocking
 import solutions.semweb.nook.chat.ChatActivity
-import solutions.semweb.nook.chat.ChatImportExportManager
+import solutions.semweb.nook.chat.ChatContextMenuHelper
 import solutions.semweb.nook.chat.ChatManager
 import solutions.semweb.nook.chat.SMSQueueManager
 import solutions.semweb.nook.contacts.SearchContactAdapter
 import solutions.semweb.nook.crypto.CryptoManager
-import solutions.semweb.nook.crypto.EncryptionDialogHelper
 import solutions.semweb.nook.crypto.EncryptionMapper
 import solutions.semweb.nook.data.database.DatabaseActor
 import solutions.semweb.nook.keyboards.KeyboardSafetyManager
@@ -208,14 +203,19 @@ class MainActivityUtils(private val activity: MainActivity) {
                 soundUriString == Constants.DEFAULT_NOTIFICATION_SOUND_URI ->
                     Settings.System.DEFAULT_NOTIFICATION_URI
                 else -> {
-                    try {
+                    safeRun(
+                        tag = "MainActivityUtils",
+                        context = context,
+                        defaultValue = null,
+                        onError = { e ->
+                            LogUtils.e(context, "NotificationUtils", "Error parsing URI sound name", e)
+                        }
+                    ) {
                         Uri.parse(soundUriString)
-                    } catch (e: Exception) {
-                        LogUtils.e(context, "NotificationUtils", "Error parsing URI sound name", e)
-                        null
                     }
                 }
             }
+
             val channel = NotificationChannel(
                 channelId,
                 channelName,
@@ -249,52 +249,44 @@ class MainActivityUtils(private val activity: MainActivity) {
     }
 
     /**
-     * Checks exact alarm permission for Android 12+
-     */
-    fun checkExactAlarmPermission() {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            try {
-                val alarmManager = activity.getSystemService(ALARM_SERVICE)
-                if (alarmManager is AlarmManager) {
-                    LogUtils.d(activity, TAG, activity.getString(R.string.alarm_manager_available_android_12))
-                }
-
-                if (false) {
-                    val prefs = SharedPreferencesManager.getInstance(activity)
-                    if (!prefs.getBoolean("shown_alarm_info", false)) {
-                        AlertDialog.Builder(activity)
-                            .setTitle(activity.getString(R.string.android_12_title))
-                            .setMessage(activity.getString(R.string.android_12_message))
-                            .setPositiveButton(activity.getString(R.string.ok)) { _, _ ->
-                                prefs.putBoolean("shown_alarm_info", true)
-                            }
-                            .setCancelable(false)
-                            .show()
-                    }
-                }
-            } catch (e: Exception) {
-                LogUtils.e(activity, TAG, activity.getString(R.string.error_checking_alarm), e)
-            }
-        }
-    }
-
-    /**
      * Registers chat update receiver
      */
     @SuppressLint("UnspecifiedRegisterReceiverFlag")
     fun registerChatUpdateReceiver(): BroadcastReceiver {
         val chatUpdateReceiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
-                activity.runOnUiThread {
-                    activity.loadChatConversations()
-                    LogUtils.d(activity, "MainActivity", activity.getString(R.string.chat_list_updated_after_new_message))
+                when (intent?.action) {
+                    "${Constants.mainpackage}.CHAT_UPDATED" -> {
+                        LogUtils.d(activity, "MainActivity", "📡 CHAT_UPDATED broadcast received")
+                        activity.runOnUiThread {
+                            activity.loadChatConversations()
+                            activity.updateAppBadge()
+                            LogUtils.d(activity, "MainActivity", activity.getString(R.string.chat_list_updated_after_new_message))
+                        }
+                    }
+                    "${Constants.mainpackage}.BADGE_UPDATE_DIRECT" -> {
+                        LogUtils.d(activity, "MainActivity", "🔴 BADGE_UPDATE_DIRECT broadcast received")
+                        activity.runOnUiThread {
+                            activity.loadChatConversations()
+                            activity.updateAppBadge()
+                        }
+                    }
                 }
             }
         }
 
-        val filter = IntentFilter(Constants.mainpackage+".CHAT_UPDATED")
+        val filter = IntentFilter().apply {
+            addAction("${Constants.mainpackage}.CHAT_UPDATED")
+            addAction("${Constants.mainpackage}.BADGE_UPDATE_DIRECT")
+        }
 
-        try {
+        safeRun(
+            tag = "MainActivityUtils",  // ← Dove
+            context = activity,
+            onError = { e ->
+                LogUtils.e(activity, "MainActivity", activity.getString(R.string.error_registering_receiver), e)
+            }
+        ) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                     activity.registerReceiver(
@@ -311,10 +303,7 @@ class MainActivityUtils(private val activity: MainActivity) {
                 activity.registerReceiver(chatUpdateReceiver, filter)
             }
             LogUtils.d(activity, "MainActivity", activity.getString(R.string.chat_update_receiver_registered))
-        } catch (e: Exception) {
-            LogUtils.e(activity, "MainActivity", activity.getString(R.string.error_registering_receiver), e)
         }
-
         return chatUpdateReceiver
     }
 
@@ -475,7 +464,15 @@ class MainActivityUtils(private val activity: MainActivity) {
         val contacts = mutableListOf<ContactInfo>()
         val prefs = SharedPreferencesManager.getInstance(activity)
 
-        try {
+        safeRun(
+            tag = "MainActivityUtils",
+            context = activity,
+            defaultValue = null,
+            onError = { e ->
+                LogUtils.e(activity, TAG, activity.getString(R.string.error_reading_contacts), e)
+                MainActivity.showToast(activity.getString(R.string.error_reading_contacts_with_message, e.message), true)
+            }
+        ) {
             val uri = ContactsContract.CommonDataKinds.Phone.CONTENT_URI
             val projection = arrayOf(
                 ContactsContract.CommonDataKinds.Phone.CONTACT_ID,
@@ -506,9 +503,6 @@ class MainActivityUtils(private val activity: MainActivity) {
                     }
                 }
             }
-        } catch (e: Exception) {
-            LogUtils.e(activity, TAG, activity.getString(R.string.error_reading_contacts), e)
-            MainActivity.showToast(activity.getString(R.string.error_reading_contacts_with_message, e.message), true)
         }
 
         return contacts.distinctBy {
@@ -530,10 +524,6 @@ class MainActivityUtils(private val activity: MainActivity) {
         activity.startActivity(intent)
     }
 
-
-    /**
-     * Shows conversation context menu
-     */
     fun showConversationContextMenu(
         conversation: ChatConversation,
         view: View,
@@ -541,70 +531,20 @@ class MainActivityUtils(private val activity: MainActivity) {
         chatManager: ChatManager,
         activity: MainActivity
     ) {
-        val popupMenu = PopupMenu(activity, view)
-
-        val userNameText = activity.getString(R.string.edit_chat_name)
-
-        popupMenu.menu.add(0, 1, 0, activity.getString(R.string.reset_to_default)) // Add DEFAULT as first option
-        popupMenu.menu.add(0, 2, 1, activity.getString(R.string.delete_chat))
-        popupMenu.menu.add(0, 4, 3, userNameText)
-
-        if (!conversation.isYChat) {
-            popupMenu.menu.add(0, 5, 4, activity.getString(R.string.set_encryption))
-        }
-
-        popupMenu.menu.add(0, 6, 5, activity.getString(R.string.export_encrypted_chat))
-        popupMenu.menu.add(0, 7, 6, activity.getString(R.string.import_encrypted_chat))
-
-        popupMenu.setOnMenuItemClickListener { item ->
-            when (item.itemId) {
-                2 -> {
-                    deleteChatConversation(conversation, chatManager, activity)
-                    true
-                }
-                4 -> {
-                    activity.showModifySmsChatNameDialog(conversation)
-                    true
-                }
-                5 -> {
-                    showEncryptionCodingSchemesDialogForChat(conversation, view, prefs, chatManager, activity)
-                    true
-                }
-                6 -> {
-                    val chatImportExportManager = ChatImportExportManager.create(activity)
-                    chatImportExportManager.showExportPasswordDialog(conversation, chatManager, true)
-                    true
-                }
-                7 -> {
-                    val chatImportExportManager = ChatImportExportManager.create(activity)
-                    chatImportExportManager.showImportPasswordDialog()
-                    true
-                }
-                else -> false
-            }
-        }
-        popupMenu.show()
-    }
-
-
-    fun showEncryptionCodingSchemesDialogForChat(
-        conversation: ChatConversation,
-        view: View,
-        prefs: SharedPreferencesManager,
-        chatManager: ChatManager,
-        activity: MainActivity
-    ) {
-        // Delegate to the helper
-        EncryptionDialogHelper.showEncryptionCodingSchemesDialogForChat(
+        ChatContextMenuHelper.show(
+            activity = activity,
             conversation = conversation,
-            view = view,
+            anchorView = view,
             prefs = prefs,
             chatManager = chatManager,
-            activity = activity
+            onConversationModified = {
+                activity.loadChatConversations()
+            },
+            onChatDeleted = {
+                activity.loadChatConversations()
+            }
         )
     }
-
-
 
     private data class EncryptionDialogUIElements(
         val dialogView: View,
@@ -852,7 +792,15 @@ class MainActivityUtils(private val activity: MainActivity) {
         chatManager: ChatManager,
         activity: MainActivity
     ) {
-        try {
+        safeRun(
+            tag = "MainActivityUtils",
+            context = activity,
+            defaultValue = null,
+            onError = { e ->
+                LogUtils.e(activity, "ChatManager", "❌ Error saving configuration", e)
+                MainActivity.showToast(activity.getString(R.string.errorsavingkconfig,  e.message),true)
+            }
+        ) {
             if (selectedEncryption == EncryptionMapper.ENCRYPTION_SISA) {
                 CryptoManager.saveEncryptionAndPasswordData(
                     activity,
@@ -889,9 +837,6 @@ class MainActivityUtils(private val activity: MainActivity) {
                 }
             }.start()
             */
-        } catch (e: Exception) {
-            LogUtils.e(activity, "ChatManager", "❌ Error saving configuration", e)
-            MainActivity.showToast(activity.getString(R.string.errorsavingkconfig,  e.message),true)
         }
     }
 
@@ -1093,8 +1038,6 @@ class MainActivityUtils(private val activity: MainActivity) {
         MainActivity.showToast(activity.getString(R.string.screenshots_enabled))
     }
 
-
-
     /**
      * Finds all EditTexts in a View recursively
      */
@@ -1115,28 +1058,6 @@ class MainActivityUtils(private val activity: MainActivity) {
         return editTexts
     }
 
-
-    /**
-     * Refreshes a conversation from the database to get the latest data
-     */
-    fun refreshConversationFromDatabase(conversation: ChatConversation): ChatConversation? {
-        return try {
-            val databaseActor = DatabaseActor.getInstance(activity)
-            val refreshedConversation = runBlocking {
-                databaseActor.getChatConversation(conversation.phoneNumber)
-            }
-            if (refreshedConversation != null) {
-                LogUtils.d(activity, TAG, "✅ Conversation refreshed: ${refreshedConversation.phoneNumber}")
-                refreshedConversation
-            } else {
-                LogUtils.w(activity, TAG, "⚠️ Could not refresh conversation, keeping original")
-                conversation
-            }
-        } catch (e: Exception) {
-            LogUtils.e(activity, TAG, "❌ Error refreshing conversation", e)
-            conversation
-        } as ChatConversation?
-    }
 
 
 }

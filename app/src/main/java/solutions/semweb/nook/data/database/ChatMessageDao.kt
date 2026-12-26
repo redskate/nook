@@ -140,6 +140,16 @@ interface ChatMessageDao {
     /**
      * Get all messages that have metadata (non-null)
      */
+    /** The files first, then the others: to decrypt a message takes time */
+    @Query("""
+        SELECT id FROM chat_messages WHERE metadata_json IS NOT NULL
+        ORDER BY CASE WHEN metadata_type = 'file_transfer' THEN 0 ELSE 1 END, timestamp DESC
+    """)
+    fun getIdsWithMetadata(): List<Long>
+
+    @Query("SELECT id FROM chat_messages WHERE is_outgoing = 0 ORDER BY timestamp DESC")
+    fun getIdsOfReceived(): List<Long>
+
     @Query("SELECT * FROM chat_messages WHERE metadata_json IS NOT NULL")
     suspend fun getAllMessagesWithMetadata(): List<ChatMessageEntity>
 

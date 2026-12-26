@@ -21,6 +21,7 @@ import solutions.semweb.nook.LogUtils
 import solutions.semweb.nook.MainActivity
 import solutions.semweb.nook.R
 import solutions.semweb.nook.SharedPreferencesManager
+import solutions.semweb.nook.safeRun
 
 /**
  * Manages ops around sounds and notifications
@@ -63,7 +64,14 @@ class SoundManagement(private val context: Context) {
             LogUtils.d(context, TAG, "🔔 Sound: Predefined (only SMS system sound)")
             context.getString(R.string.default_sound)
         } else {
-            try {
+            safeRun(
+                tag = TAG,
+                context = context,
+                defaultValue = extractSimpleName(soundUri),
+                onError = { e ->
+                    LogUtils.e(context, TAG, "❌ Error parsing sound name", e)
+                }
+            ) {
                 val ringtone = RingtoneManager.getRingtone(context, Uri.parse(soundUri))
                 val displayName = ringtone?.getTitle(context) ?: extractSimpleName(soundUri)
 
@@ -77,9 +85,6 @@ class SoundManagement(private val context: Context) {
 
                 LogUtils.d(context, TAG, "🔔 Sound: $displayName (extra sound + SMS sound)")
                 abbreviatedName
-            } catch (e: Exception) {
-                LogUtils.e(context, TAG, "❌ Error parsing sound name", e)
-                extractSimpleName(soundUri)
             }
         }
     }
@@ -88,7 +93,11 @@ class SoundManagement(private val context: Context) {
      * Extracts a simple name from sound URI
      */
     private fun extractSimpleName(soundUri: String): String {
-        return try {
+        return safeRun(
+            tag = TAG,
+            context = context,
+            defaultValue = context.getString(R.string.personalized_m)
+        ) {
             val fileName = soundUri.substringAfterLast("/")
             val simpleName = fileName
                 .replace("_", " ")
@@ -104,8 +113,6 @@ class SoundManagement(private val context: Context) {
             } else {
                 simpleName
             }
-        } catch (e: Exception) {
-            context.getString(R.string.personalized_m)
         }
     }
 
@@ -115,15 +122,18 @@ class SoundManagement(private val context: Context) {
     fun showSoundSelectionDialog(activity: Activity) {
         LogUtils.d(context, TAG, "🎵 Opening dialog for sound selection")
 
-        try {
+        safeRun(
+            tag = TAG,
+            context = context,
+            onError = { e ->
+                AlertDialog.Builder(context)
+                    .setTitle(context.getString(R.string.error))
+                    .setMessage(context.getString(R.string.imposs_opening_sound_picker)+": ${e.message}")
+                    .setPositiveButton(context.getString(R.string.ok), null)
+                    .show()
+            }
+        ) {
             openSoundPicker(activity)
-        } catch (e: Exception) {
-            LogUtils.e(context, TAG, "❌ Error opening sound picker", e)
-            AlertDialog.Builder(context)
-                .setTitle(context.getString(R.string.error))
-                .setMessage(context.getString(R.string.imposs_opening_sound_picker)+": ${e.message}")
-                .setPositiveButton(context.getString(R.string.ok), null)
-                .show()
         }
     }
 
@@ -135,7 +145,14 @@ class SoundManagement(private val context: Context) {
             prefs.notificationSoundUri = uri.toString()
 
             // play selected sound to confirm
-            try {
+            safeRun(
+                tag = TAG,
+                context = context,
+                onError = { e ->
+                    LogUtils.e(context, TAG, "Error reproducing sound", e)
+                    MainActivity.showToast(context.getString(R.string.error_imposs_reprod_sound))
+                }
+            ) {
                 val ringtone = RingtoneManager.getRingtone(context, uri)
                 ringtone.play()
 
@@ -147,9 +164,6 @@ class SoundManagement(private val context: Context) {
 
                 LogUtils.d(context, TAG, "🔔 Notification sound saved: $uri")
                 LogUtils.d(context, TAG, "🔔 URI saved in prefs: ${prefs.notificationSoundUri}")
-            } catch (e: Exception) {
-                LogUtils.e(context, TAG, "Error reproducing sound", e)
-                MainActivity.showToast(context.getString(R.string.error_imposs_reprod_sound))
             }
 
             updateMainNotificationChannel()
@@ -160,6 +174,41 @@ class SoundManagement(private val context: Context) {
 
             updateMainNotificationChannel()
         }
+    }
+
+    // ---------- Sound of the receipts ----------
+
+    fun receiptSoundName(): String =
+        if (prefs.receiptSoundUri.isEmpty()) context.getString(R.string.receipt_sound_none)
+        else updateSoundNameDisplay(prefs.receiptSoundUri)
+
+    fun receiptSoundPicker(): Intent = Intent(RingtoneManager.ACTION_RINGTONE_PICKER).apply {
+        putExtra(RingtoneManager.EXTRA_RINGTONE_TYPE, RingtoneManager.TYPE_NOTIFICATION)
+        // "Default" would be the sound of every SMS: a receipt must sound different
+        putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, false)
+        putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, true)
+        putExtra(RingtoneManager.EXTRA_RINGTONE_TITLE, context.getString(R.string.receipt_sound_picker_title))
+        // Without a sound, "none" is the one selected
+        putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI,
+            prefs.receiptSoundUri.takeIf { it.isNotEmpty() }?.toUri())
+    }
+
+    /** Null: the user has chosen "none" */
+    fun receiptSoundChosen(uri: Uri?) {
+        prefs.receiptSoundUri = uri?.toString().orEmpty()
+        if (uri == null) {
+            MainActivity.showToast(context.getString(R.string.receipt_sound_off))
+            return
+        }
+        safeRun(
+            tag = TAG,
+            context = context,
+            onError = { MainActivity.showToast(context.getString(R.string.error_imposs_reprod_sound)) }
+        ) {
+            ReceiptSound.start(context, uri.toString())
+        }
+        MainActivity.showToast(context.getString(
+            if (prefs.getRequestReceipts()) R.string.receipt_sound_changed else R.string.receipt_sound_needs_receipts))
     }
 
     /**
@@ -178,12 +227,16 @@ class SoundManagement(private val context: Context) {
             LogUtils.d(context, TAG, "🎵 Current URI: $currentUri")
 
             if (currentUri.isNotEmpty() && currentUri != Constants.DEFAULT_NOTIFICATION_SOUND_URI) {
-                try {
+                safeRun(
+                    tag = TAG,
+                    context = context,
+                    onError = { e ->
+                        LogUtils.e(context, TAG, "❌ Error parsing URI", e)
+                    }
+                ) {
                     val uri = Uri.parse(currentUri)
                     putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, uri)
                     LogUtils.d(context, TAG, "🎵 URI set: $uri")
-                } catch (e: Exception) {
-                    LogUtils.e(context, TAG, "❌ Error parsing URI", e)
                 }
             }
 
@@ -209,7 +262,14 @@ class SoundManagement(private val context: Context) {
      * Generates a test notification to test current settings
      */
     fun simulateTestNotification() {
-        try {
+        safeRun(
+            tag = TAG,
+            context = context,
+            onError = { e ->
+                LogUtils.e(context, TAG, "❌ Error notification test", e)
+                MainActivity.showToast(context.getString(R.string.test_notification_error)+": ${e.message}")
+            }
+        ) {
             val vibrationEnabled = prefs.vibrationEnabled
             val soundUriString = prefs.notificationSoundUri
 
@@ -222,11 +282,15 @@ class SoundManagement(private val context: Context) {
                 soundUriString == Constants.DEFAULT_NOTIFICATION_SOUND_URI ->
                     Settings.System.DEFAULT_NOTIFICATION_URI
                 else -> {
-                    try {
+                    safeRun(
+                        tag = TAG,
+                        context = context,
+                        defaultValue = null as Uri?,
+                        onError = { e ->
+                            LogUtils.e(context, TAG, "❌ Error parsing URI sound name", e)
+                        }
+                    ) {
                         soundUriString.toUri()
-                    } catch (e: Exception) {
-                        LogUtils.e(context, TAG, "❌ Error parsing URI sound name", e)
-                        null
                     }
                 }
             }
@@ -314,11 +378,6 @@ class SoundManagement(private val context: Context) {
 
             // Log di conferma
             LogUtils.d(context, TAG, "✅ Test notification sent")
-
-        } catch (e: Exception) {
-            LogUtils.e(context, TAG, "❌ Error notification test", e)
-
-            MainActivity.showToast(context.getString(R.string.test_notification_error)+": ${e.message}")
         }
     }
 
@@ -327,7 +386,13 @@ class SoundManagement(private val context: Context) {
      */
     fun updateMainNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            try {
+            safeRun(
+                tag = TAG,
+                context = context,
+                onError = { e ->
+                    LogUtils.e(context, TAG, "❌ Error updating notification channel", e)
+                }
+            ) {
                 val channelId = Constants.NOTIFICATION_CHANNEL_ID
                 val channelName = context.getString(R.string.notification_channel_name)
 
@@ -340,11 +405,15 @@ class SoundManagement(private val context: Context) {
                     soundUriString == Constants.DEFAULT_NOTIFICATION_SOUND_URI ->
                         Settings.System.DEFAULT_NOTIFICATION_URI
                     else -> {
-                        try {
+                        safeRun(
+                            tag = TAG,
+                            context = context,
+                            defaultValue = null as Uri?,
+                            onError = { e ->
+                                LogUtils.e(context, TAG, "❌ Errore parsing URI suono", e)
+                            }
+                        ) {
                             soundUriString.toUri()
-                        } catch (e: Exception) {
-                            LogUtils.e(context, TAG, "❌ Errore parsing URI suono", e)
-                            null
                         }
                     }
                 }
@@ -389,9 +458,6 @@ class SoundManagement(private val context: Context) {
 
                 notificationManager.createNotificationChannel(channel)
                 LogUtils.d(context, TAG, "✅ Notification channel updated")
-
-            } catch (e: Exception) {
-                LogUtils.e(context, TAG, "❌ Error updating notification channel", e)
             }
         }
     }

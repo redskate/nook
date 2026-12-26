@@ -2,16 +2,18 @@ package solutions.semweb.nook
 
 import android.Manifest
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.app.AlarmManager
-import android.app.BackgroundServiceStartNotAllowedException
 import android.app.Dialog
+import android.app.NotificationChannel
+import android.app.NotificationManager
 import android.app.PendingIntent
-import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.Typeface
 import android.media.RingtoneManager
@@ -24,7 +26,9 @@ import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.MediaStore
 import android.provider.OpenableColumns
+import android.provider.Settings
 import android.text.Editable
+import android.text.InputType
 import android.text.TextWatcher
 import android.view.Gravity
 import android.view.LayoutInflater
@@ -46,26 +50,40 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.annotation.RequiresApi
+import androidx.annotation.RequiresPermission
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
+import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import com.google.android.material.card.MaterialCardView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withContext
 import solutions.semweb.nook.chat.ChatActivity
 import solutions.semweb.nook.chat.ChatConversationAdapter
 import solutions.semweb.nook.chat.ChatManager
 import solutions.semweb.nook.contacts.TrustedContactsActivity
+import solutions.semweb.nook.crypto.AppCryptoManager
 import solutions.semweb.nook.crypto.CryptoManager
 import solutions.semweb.nook.crypto.DecryptionFailureMonitor
 import solutions.semweb.nook.crypto.EncryptionMapper
 import solutions.semweb.nook.data.database.DatabaseActor
+import solutions.semweb.nook.documents.DocumentsActivity
+import solutions.semweb.nook.documents.PublicFolder
 import solutions.semweb.nook.keyboards.KeyboardManagementActivity
 import solutions.semweb.nook.keyboards.KeyboardSafetyManager
-import solutions.semweb.nook.sms.SmsScanner
+import solutions.semweb.nook.relaying.FileTransferManagerWRAPPER
+import solutions.semweb.nook.relaying.SeenReceipts
+import solutions.semweb.nook.relaying.WaitingFiles
+import solutions.semweb.nook.relaying.WebRTCFileTransferNotifier
+import solutions.semweb.nook.relaying.WebRTCIncomingFileListener
 import solutions.semweb.nook.sound.MainActivitySoundPicker
 import solutions.semweb.nook.sound.SoundManagement
 import java.io.File
@@ -73,12 +91,18 @@ import java.io.FileOutputStream
 import java.lang.ref.WeakReference
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
+import java.text.SimpleDateFormat
 import java.util.Timer
 import java.util.TimerTask
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.regex.Pattern
 
+
 class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
+    private val TAG = "MainActivity"
+    private var screenReceiver: BroadcastReceiver? = null
+    private lateinit var fileTransferManager: FileTransferManagerWRAPPER
     private lateinit var smsLoopbackToggle: Switch
     private lateinit var smsLoopbackContainer: LinearLayout
     private lateinit var checkAppBtn: Button
@@ -92,7 +116,6 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
     private lateinit var shaStatusIcon: ImageView
     private lateinit var shaTimestamp: TextView
     private var isShaVerificationComplete = false
-    private var shaVerificationReceiver: BroadcastReceiver? = null
     private lateinit var appProtectionToggle: Switch
     private lateinit var pureSmsToggle: Switch
     private lateinit var keyboardSafetyManager: KeyboardSafetyManager
@@ -138,16 +161,16 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
         if (result.resultCode == RESULT_OK) {
             val uri = result.data?.data
             if (uri != null) {
-                try {
+                safeRun(TAG, this, onError = { e ->
+                    LogUtils.e("MainActivity", "File path error", e)
+                    showToast(getString(R.string.import_file_path_error))
+                }) {
                     val filePath = getRealPathFromURI(uri)
                     if (filePath != null) {
                         currentImportDialogHandler?.invoke(uri, filePath)
                     } else {
                         showToast(getString(R.string.import_file_path_error))
                     }
-                } catch (e: Exception) {
-                    LogUtils.e("MainActivity", "File path error", e)
-                    showToast(getString(R.string.import_file_path_error))
                 }
             }
         }
@@ -155,6 +178,8 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
 
 
     companion object {
+
+        private const val BADGE_NOTIFICATION_PERMISSION_REQUEST_CODE = 9283
 
         //Use conversation as global obj:
         var conversation: ChatConversation? = null
@@ -181,20 +206,20 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
         }
 
         // make showToast available for all with silent mode control
+        // make showToast available for all with silent mode control
         fun showToast(message: String, isError: Boolean = false, context: Context? = null) {
             val activity = instance ?: run {
                 // If no MainActivity instance, try to use provided context
                 if (context != null) {
-                    // Use the provided context to show toast
-                    try {
+                    safeRun(TAG, context = context, onError = { e ->
+                        LogUtils.e("MAIN", "❌ Error showing toast with context", e)
+                    }) {
                         val prefs = getPrefs()
                         if (isError || prefs?.silentMode != true) {
                             Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
                         } else {
                             LogUtils.d("MAIN", "🔇 Toast suppressed (silent mode): $message")
                         }
-                    } catch (e: Exception) {
-                        LogUtils.e("MAIN", "❌ Error showing toast with context", e)
                     }
                     return
                 }
@@ -209,16 +234,16 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
             }
 
             activity.runOnUiThread {
-                try {
-                    val prefs = getPrefs() ?: return@runOnUiThread
+                safeRun(TAG, context = activity, onError = { e ->
+                    LogUtils.e("MAIN", "❌ Error showing toast", e)
+                }) {
+                    val prefs = getPrefs() ?: return@safeRun
 
                     if (isError || !prefs.silentMode) {
                         Toast.makeText(activity, message, Toast.LENGTH_SHORT).show()
                     } else {
                         LogUtils.d("MAIN", "🔇 Toast suppressed (silent mode): $message")
                     }
-                } catch (e: Exception) {
-                    LogUtils.e("MAIN", "❌ Error showing toast", e)
                 }
             }
         }
@@ -232,7 +257,10 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
                 .setTitle(context.getString(R.string.reset_to_default_title))
                 .setMessage(context.getString(R.string.reset_to_default_message, conversation.contactName ?: conversation.phoneNumber))
                 .setPositiveButton(context.getString(R.string.yes)) { _, _ ->
-                    try {
+                    safeRun(TAG, context, onError = { e ->
+                        LogUtils.e(context, "MainActivityUtils", "❌ Error resetting conversation", e)
+                        showToast(context.getString(R.string.reset_to_default_error), true)
+                    }) {
                         val chatManager = ChatManager(context)
                         val prefs = SharedPreferencesManager.getInstance(context)
 
@@ -261,24 +289,18 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
                             context.sendBroadcast(intent)
                         }
 
-                        MainActivity.showToast(context.getString(R.string.reset_to_default_success), false)
+                        showToast(context.getString(R.string.reset_to_default_success), false)
                         LogUtils.d(context, "MainActivityUtils",
                             "✅ Reset conversation to default: ${conversation.phoneNumber}")
 
                         // Call callback to update UI
                         onComplete?.invoke()
-
-                    } catch (e: Exception) {
-                        LogUtils.e(context, "MainActivityUtils", "❌ Error resetting conversation", e)
-                        MainActivity.showToast(context.getString(R.string.reset_to_default_error), true)
                     }
                 }
                 .setNegativeButton(context.getString(R.string.no), null)
                 .show()
         }
-
-
-    } // companion
+    }
 
 
     @RequiresApi(Build.VERSION_CODES.S)
@@ -289,7 +311,9 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
             handleDatabaseFailure(reason)
         }
 
-        try {
+        safeRun(TAG, this, onError = { e ->
+            showToast(getString(R.string.toast_initialization_error, e.message ?: ""), true)
+        }) {
             LogUtils.e("MAIN", "🚀 onCreate() - LINEAR APPROACH")
             setContentView(R.layout.activity_main)
 
@@ -299,22 +323,43 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
             // 2. Init prefs now
             prefs = SharedPreferencesManager.getInstance(this)
 
-            // 3. START SHA VERIFICATION (do not block yet)
+            // Without the key nothing can be read, and nothing may be written
+            if (!prefs.isEncryptionWorking()) {
+                showKeyProblem()
+                return@safeRun
+            }
+
+            // 3. START SHA VERIFICATION
             shaVerificationManager = ShaVerificationManager.getInstance(this)
 
-            // 4. Call SHA test in sinchronically (with callback)
+            // 4. Call SHA test
             shaVerificationManager.verifyApkIntegrity(
-                forceDownload = true  // First installation - force download
+                forceDownload = true
             ) { result ->
                 runOnUiThread {
                     handleInitialShaResult(result)
                 }
             }
-
-        } catch (e: Exception) {
-            LogUtils.e("MAIN", "❌ Error in onCreate", e)
-            Toast.makeText(this, getString(R.string.toast_initialization_error, e.message ?: ""), Toast.LENGTH_LONG).show()
         }
+    }
+
+    /** The data are still there: usually it is enough to start again */
+    private fun showKeyProblem() {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.key_problem_title)
+            .setMessage(getString(R.string.key_problem_text) + "\n\n(" + AppCryptoManager.keyProblem + ")")
+            .setCancelable(false)
+            .setPositiveButton(R.string.key_problem_retry) { _, _ ->
+                val restart = packageManager.getLaunchIntentForPackage(packageName)
+                finishAffinity()
+                if (restart != null) startActivity(restart.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TASK))
+                Runtime.getRuntime().exit(0)        // the key is loaded only when the process starts
+            }
+            .setNegativeButton(R.string.exit) { _, _ ->
+                finishAffinity()
+                Runtime.getRuntime().exit(0)
+            }
+            .show()
     }
 
     private var initialVerificationHandled = false
@@ -447,7 +492,12 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
     private fun initializeAppLinearly() {
         LogUtils.e("MAIN", "🔄 Linear initialization...")
 
-        try {
+        safeRun(TAG, this, onError = { e ->
+            LogUtils.e("MAIN", "Error details: ${e.message}")
+            LogUtils.e("MAIN", "Stack trace: ${e.stackTraceToString()}")
+            showInitStatus("❌ Error: ${e.message}", false)
+            showToast("Initialization Error: ${e.message}", true)
+        }) {
             // 0. SHA Verification
             showInitStatus(getString(R.string.init_status_sha))
             setupShaVerificationUI()
@@ -482,6 +532,18 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
             showInitStatus(getString(R.string.init_status_database))
             databaseActor = DatabaseActor.getInstance(this)
 
+            if (databaseActor.isReady) {
+                setupFileTransfer()
+            } else {
+                // Wait for database to be ready
+                Handler(Looper.getMainLooper()).postDelayed({
+                    if (databaseActor.isReady) {
+                        setupFileTransfer()
+                    }
+                }, 2000)
+            }
+
+
             // 7. Initialize ALL UI components (these are fast)
             chatManager = ChatManager(this)
             soundManager = SoundManagement(this)
@@ -498,8 +560,21 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
                 },
                 onItemLongClick = { conversation, view ->
                     utils.showConversationContextMenu(conversation, view, prefs, chatManager, this)
-                }
+                },
+                context = this
             )
+
+            if (databaseActor.isReady) {
+                setupFileTransfer()  // ← This is commented? Actually looking at the code...
+            } else {
+                // Wait for database to be ready
+                Handler(Looper.getMainLooper()).postDelayed({
+                    if (databaseActor.isReady) {
+                        setupFileTransfer()  // ← This might be called
+                    }
+                }, 2000)
+            }
+
             chatRecyclerView.layoutManager = LinearLayoutManager(this)
             chatRecyclerView.adapter = chatAdapter
 
@@ -510,6 +585,7 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
             setupToggleLabelClickListeners()
             setupNotificationSoundPreferences()
             setupOwnerNameField()
+            setupMyPhoneNumberField()
 
             // 8. Permissions
             showInitStatus(getString(R.string.init_status_permissions))
@@ -540,6 +616,7 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
             // 13. Mark UI as initialized
             isAppInitialized = true
             isUIInitialized = true
+            offerToMoveOldFiles()
 
             LogUtils.e("MAIN", "✅✅✅ App UI initialized")
 
@@ -550,15 +627,15 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
             if (BuildConfig.DEBUG)
                 addDebugFailuresButton()
 
+            // ============================================================
+            // TEST EMAIL CONFIGURATION
+            // ============================================================
+            // Solo in DEBUG mode e se le credenziali sono configurate
+            testEmailConfiguration()
+
             // Tell SHA manager that app initialization is complete
             // shaVerificationManager.onAppInitialized()
 
-        } catch (e: Exception) {
-            LogUtils.e("MAIN", "❌ Error in initializeAppLinearly", e)
-            LogUtils.e("MAIN", "Error details: ${e.message}")
-            LogUtils.e("MAIN", "Stack trace: ${e.stackTraceToString()}")
-            showInitStatus("❌ Error: ${e.message}", false)
-            Toast.makeText(this, "Initialization Error: ${e.message}", Toast.LENGTH_LONG).show()
         }
     }
 
@@ -586,9 +663,9 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
                     hideInitStatus()
                     chatCard.visibility = View.VISIBLE
                     loadChatConversations()
-                    Toast.makeText(this@MainActivity,
+                    showToast(
                         "Database timeout - showing chats anyway",
-                        Toast.LENGTH_LONG).show()
+                        true )
                     return
                 }
 
@@ -696,7 +773,9 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
     }
 
     private fun addDebugQueueButton() {
-        try {
+        safeRun(TAG, this, onError = { e ->
+            LogUtils.e("MAIN", "❌ Failed to configure debug button", e)
+        }) {
             // Only show in debug builds
             if (!BuildConfig.DEBUG) return
 
@@ -713,14 +792,14 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
             } else {
                 LogUtils.e("MAIN", "❌ Could not find debug queue button in layout")
             }
-        } catch (e: Exception) {
-            LogUtils.e("MAIN", "❌ Failed to configure debug button", e)
         }
     }
 
 
     private fun setupCompleteUI() {
-        try {
+        safeRun(TAG, this, onError = { e ->
+            LogUtils.e("MAIN", "❌ Error in setupCompleteUI", e)
+        }) {
             LogUtils.e("MAIN", "🎨 Complete UI setup...")
 
             // Initialize with EMPTY list
@@ -735,7 +814,8 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
                 },
                 onItemLongClick = { conversation, view ->
                     utils.showConversationContextMenu(conversation, view, prefs, chatManager, this)
-                }
+                },
+                context = this
             )
 
             chatRecyclerView.layoutManager = LinearLayoutManager(this)
@@ -743,14 +823,16 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
 
             LogUtils.e("MAIN", "✅ Complete UI configured")
 
-        } catch (e: Exception) {
-            LogUtils.e("MAIN", "❌ Error in setupCompleteUI", e)
         }
     }
 
 
     private fun setupSpinnersAndToggles() {
-        try {
+        safeRun(TAG, this, onError = { e ->
+            LogUtils.e("MAIN", "Error details: ${e.message}")
+            LogUtils.e("MAIN", "Stack trace: ${e.stackTraceToString()}")
+            showToast("Error setting options: ${e.message}", true)
+        }) {
             LogUtils.e("MAIN", "🎯 Setting up spinners and toggles")
 
             // Find the new toggle views
@@ -865,6 +947,28 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
                     getString(R.string.receipts_sending_disabled))
             }
 
+            // SEEN MESSAGES
+            val tellSeenToggle = findViewById<Switch>(R.id.tell_seen_toggle)
+            tellSeenToggle.isChecked = prefs.tellSeen
+            tellSeenToggle.setOnCheckedChangeListener { _, isChecked ->
+                prefs.tellSeen = isChecked
+                if (!isChecked) SeenReceipts.getInstance(this).forgetWaiting()
+            }
+
+            // FILES OUTSIDE THE CHAT
+            val receiveOutsideToggle = findViewById<Switch>(R.id.receive_outside_toggle)
+            receiveOutsideToggle.isChecked = prefs.receiveOutsideChat
+            receiveOutsideToggle.setOnCheckedChangeListener { _, isChecked ->
+                prefs.receiveOutsideChat = isChecked
+            }
+
+            // PROGRESS OF THE ARRIVING FILES
+            val showFileReceptionToggle = findViewById<Switch>(R.id.show_file_reception_toggle)
+            showFileReceptionToggle.isChecked = prefs.showFileReception
+            showFileReceptionToggle.setOnCheckedChangeListener { _, isChecked ->
+                prefs.showFileReception = isChecked
+            }
+
             // PURE SMS TOGGLE
             pureSmsToggle.isChecked = prefs.pureSmsMode
             pureSmsToggle.setOnCheckedChangeListener { _, isChecked ->
@@ -901,10 +1005,10 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
 
                     updateSystemBarsForSmsLoopback(isChecked)
 
-                    Toast.makeText(this,
+                    showToast(
                         if (isChecked) "🔁 SMS Loopback ATTIVO - I messaggi non verranno inviati via SMS\n🔴 Barre rosse attivate"
                         else "📱 SMS Loopback DISATTIVO - Invio SMS normale\n⚫ Barre normali ripristinate",
-                        Toast.LENGTH_LONG).show()
+                        true )
                 }
 
                 smsLoopbackContainer.setOnClickListener {
@@ -920,15 +1024,10 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
 
             LogUtils.e("MAIN", "✅ Spinners and toggles setup complete")
 
-        } catch (e: Exception) {
-            LogUtils.e("MAIN", "❌ Error in setupSpinnersAndToggles", e)
-            LogUtils.e("MAIN", "Error details: ${e.message}")
-            LogUtils.e("MAIN", "Stack trace: ${e.stackTraceToString()}")
-            Toast.makeText(this, "Error setting options: ${e.message}", Toast.LENGTH_LONG).show()
         }
     }
 
-    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+    override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
 
         // Restore system bar colors after configuration change
@@ -938,7 +1037,9 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
     }
 
     private fun setupOwnerNameField() {
-        try {
+        safeRun(TAG, this, onError = { e ->
+            LogUtils.e("MAIN", "❌ Error in setupOwnerNameField", e)
+        }) {
             val ownerNameContainer: LinearLayout? = findViewById(R.id.owner_name_container)
 
             if (ownerNameContainer == null) {
@@ -1003,17 +1104,91 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
 
             LogUtils.e("MAIN", "✅ Owner name field configured")
 
-        } catch (e: Exception) {
-            LogUtils.e("MAIN", "❌ Error in setupOwnerNameField", e)
         }
     }
+    private fun setupMyPhoneNumberField() {
+        safeRun(TAG, this, onError = { e ->
+            LogUtils.e("MAIN", "❌ Error in setupMyPhoneNumberField", e)
+        }) {
+            // Allow myOwnTelephonNumber only in DEBUG mode
+            if (!BuildConfig.DEBUG) {
+                LogUtils.e("MAIN", "⚠️ my_phone_number_container not found")
+                return
+            }
 
+            val myPhoneNumberContainer: LinearLayout = findViewById(R.id.my_phone_number_container)
+            myPhoneNumberContainer.visibility = View.VISIBLE
+            myPhoneNumberContainer.removeAllViews()
+
+            val label = TextView(this).apply {
+                text = getString(R.string.my_phone_number)
+                textSize = 16f
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+                setTypeface(typeface, Typeface.BOLD)
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    setMargins(16.dpToPx(), 0, 16.dpToPx(), 8.dpToPx())
+                }
+            }
+
+            val editText = EditText(this).apply {
+                hint = getString(R.string.my_phone_number_hint)
+                inputType = InputType.TYPE_CLASS_PHONE
+                setText(prefs.myPhoneNumber)
+
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    setMargins(16.dpToPx(), 0, 16.dpToPx(), 0)
+                }
+                setPadding(16.dpToPx(), 12.dpToPx(), 16.dpToPx(), 12.dpToPx())
+
+                // TextWatcher con debounce
+                val watcher = DebouncedTextWatcher(delayMillis = 1500L) { newText ->
+                    runOnUiThread {
+                        val trimmedText = newText.trim()
+                        val normalizedNumber = PhoneUtils.normalizePhoneNumber(trimmedText)
+                        if (normalizedNumber != prefs.myPhoneNumber) {
+                            prefs.myPhoneNumber = normalizedNumber
+                            LogUtils.e("MAIN", "✅ Phone number saved: '$normalizedNumber'")
+                        }
+                    }
+                }
+
+                addTextChangedListener(watcher)
+
+                // Save also on focus lost
+                setOnFocusChangeListener { _, hasFocus ->
+                    if (!hasFocus) {
+                        val currentText = text.toString().trim()
+                        val normalizedNumber = PhoneUtils.normalizePhoneNumber(currentText)
+                        if (normalizedNumber != prefs.myPhoneNumber) {
+                            prefs.myPhoneNumber = normalizedNumber
+                            LogUtils.e("MAIN", "✅ Phone number saved (focus lost): '$normalizedNumber'")
+                        }
+                    }
+                }
+            }
+
+            myPhoneNumberContainer?.addView(label)
+            myPhoneNumberContainer?.addView(editText)
+
+            LogUtils.e("MAIN", "✅ My phone number field configured")
+        }
+    }
+    @RequiresApi(Build.VERSION_CODES.S)
     private fun setupButtons() {
         val manageContactsBtn: Button = findViewById(R.id.manage_contacts_btn)
         val checkPermissionsBtn: Button = findViewById(R.id.check_permissions_btn)
         val manageKeyboardsBtn: Button = findViewById(R.id.manage_keyboards_btn)
         val searchContactsForChatsButton = findViewById<ImageView>(R.id.search_contacts_4_chats_button)
         val newChatButton = findViewById<ImageView>(R.id.new_chat_button)
+        findViewById<ImageView>(R.id.documents_button).setOnClickListener {
+            startActivity(DocumentsActivity.intent(this))
+        }
 
         manageContactsBtn.setOnClickListener {
             startActivity(Intent(this, TrustedContactsActivity::class.java))
@@ -1024,10 +1199,10 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
         }
 
         manageKeyboardsBtn.setOnClickListener {
-            try {
-                startActivity(Intent(this, KeyboardManagementActivity::class.java))
-            } catch (e: Exception) {
+            safeRun(TAG, this, onError = { e ->
                 LogUtils.e("MAIN", "❌ Error opening keyboard management", e)
+            }) {
+                startActivity(Intent(this, KeyboardManagementActivity::class.java))
             }
         }
 
@@ -1050,30 +1225,7 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
     }
 
 
-    private fun showResultsDialog(
-        result: SmsScanner.ScanResult,
-        hoursBack: Int,
-        contactName: String?
-    ) {
-        val message = when {
-            result.error != null -> getString(R.string.alert_scan_result_error, result.error)
-            result.processed > 0 ->
-                getString(R.string.alert_scan_result_success,
-                    result.processed,
-                    contactName ?: "",
-                    result.decrypted,
-                    result.plaintext,
-                    result.errors,
-                    result.alreadyExist)
-            else -> getString(R.string.alert_scan_result_no_sms, contactName ?: "", hoursBack)
-        }
 
-        AlertDialog.Builder(this)
-            .setTitle(if (result.processed > 0) getString(R.string.alert_scan_result_completed_title) else getString(R.string.alert_scan_result_title))
-            .setMessage(message)
-            .setPositiveButton(getString(R.string.alert_ok), null)
-            .show()
-    }
 
     private fun handleDatabaseFailure(reason: String) {
         runOnUiThread {
@@ -1123,7 +1275,9 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
 
     private fun checkRootSecurity() {
         Thread {
-            try {
+            safeRun(TAG, this, onError = { e ->
+                LogUtils.e("MAIN", "❌ RootCheck: Error", e)
+            }) {
                 val securityRisk = RootChecker.evaluateSecurityRisk(this@MainActivity)
                 LogUtils.e("MAIN", "🔍 RootCheck: Result = $securityRisk")
 
@@ -1144,15 +1298,16 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
                         }
                     }
                 }
-            } catch (e: Exception) {
-                LogUtils.e("MAIN", "❌ RootCheck: Error", e)
             }
         }.start()
     }
 
     private fun showRootSecurityAlert(securityRisk: RootChecker.SecurityRisk) {
         runOnUiThread {
-            try {
+            safeRun(TAG, this, onError = { e ->
+                LogUtils.e("MAIN", "❌❌❌ Critical error showing root security dialog", e)
+                showToast(getString(R.string.root_detected_title), true)
+            }) {
                 val title = getString(R.string.data_security)
                 val positiveButton = getString(R.string.i_understand)
                 val neutralButton = getString(R.string.donotshowthisagain)
@@ -1160,7 +1315,7 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
                 val message = when (securityRisk) {
                     RootChecker.SecurityRisk.HIGH -> getString(R.string.highrisk_root_expl)
                     RootChecker.SecurityRisk.MEDIUM -> getString(R.string.middlerisk_root_expl)
-                    else -> return@runOnUiThread
+                    else -> return@safeRun  // ← Esce dal blocco safeRun, non da showRootSecurityAlert
                 }
 
                 val dialog = AlertDialog.Builder(this)
@@ -1177,10 +1332,6 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
                     .setCancelable(false)
                     .create()
                 dialog.show()
-
-            } catch (e: Exception) {
-                LogUtils.e("MAIN", "❌❌❌ Critical error showing root security dialog", e)
-                Toast.makeText(this, getString(R.string.root_detected_title), Toast.LENGTH_LONG).show()
             }
         }
     }
@@ -1326,7 +1477,9 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
     }
 
     private fun setVersionFooter() {
-        try {
+        safeRun(TAG, this, onError={ e ->
+            LogUtils.e("MAIN", "❌ Error in setVersionFooter", e)
+        }) {
             val versionFooter: TextView? = findViewById(R.id.version_footer)
 
             if (versionFooter == null) {
@@ -1344,17 +1497,15 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
             versionFooter.setTextColor(ContextCompat.getColor(this, R.color.intensive_green))
 
             LogUtils.e("MAIN", "✅ Version footer set")
-        } catch (e: Exception) {
-            LogUtils.e("MAIN", "❌ Error in setVersionFooter", e)
         }
     }
 
     private fun openUrlInBrowser(url: String) {
-        try {
+        safeRun(TAG, this, onError = { e ->
+            showToast(getString(R.string.toast_cannot_open_browser), true)
+        }) {
             val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url))
             startActivity(intent)
-        } catch (e: ActivityNotFoundException) {
-            Toast.makeText(this, getString(R.string.toast_cannot_open_browser), Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -1372,6 +1523,7 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
                     chatAdapter.updateConversations(conversations)
                 }
                 LogUtils.e("MAIN", "Chats loaded: ${conversations.size}")
+                updateAppBadge()  // <-- ADD THIS LINE
             }
         }.start()
     }
@@ -1390,6 +1542,9 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
             Pair(appProtectionToggle, getString(R.string.app_protection_title4toggle)),
             Pair(requestReceiptsToggle, getString(R.string.request_receipts_title)),
             Pair(allowSendingReceiptsToggle, getString(R.string.allow_sending_receipts_title)),
+            Pair(findViewById<Switch>(R.id.tell_seen_toggle), getString(R.string.tell_seen_title)),
+            Pair(findViewById<Switch>(R.id.receive_outside_toggle), getString(R.string.receive_outside_title)),
+            Pair(findViewById<Switch>(R.id.show_file_reception_toggle), getString(R.string.show_file_reception_title)),
             Pair(pureSmsToggle, getString(R.string.pure_sms_title))
         )
 
@@ -1444,7 +1599,7 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
                 PERMISSION_REQUEST_SMS)
         } else {
             if (prefs.shouldShowToast()) {
-                Toast.makeText(this, getString(R.string.permissions_granted), Toast.LENGTH_SHORT).show()
+                showToast( getString(R.string.permissions_granted), true)
             }
         }
     }
@@ -1589,12 +1744,26 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
 
     private fun Int.dpToPx(): Int = (this * resources.displayMetrics.density).toInt()
 
+
+
     @RequiresApi(Build.VERSION_CODES.S)
     override fun onResume() {
         super.onResume()
         AppStateTracker.onActivityResumed(this)
         weakInstance = WeakReference(this)
         prefsInstance = prefs
+        WaitingFiles.getInstance(this).keepLines()
+
+        // DON'T auto-initialize file transfer on resume
+        // Only refresh subscriptions if already initialized
+        if (!prefs.pureSmsMode && this::fileTransferManager.isInitialized) {
+            if (fileTransferManager?.isReadyForTransfer() == true) {
+                GlobalScope.launch(Dispatchers.IO) {
+                    subscribeToAllConversationInboxesWebRTC()
+                    LogUtils.d(this@MainActivity, "MainActivity", "🔄 File transfer subscriptions refreshed on resume")
+                }
+            }
+        }
 
         // Check if we need to start foreground service
         if (prefs.getBoolean("pending_foreground_service", false)) {
@@ -1622,8 +1791,39 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
             if (this::updateChecker.isInitialized) {
                 checkForUpdates()
             }
+            updateAppBadge()
+            offerToMoveOldFiles()
         } else {
             LogUtils.e("MAIN", "⚠️ UI not yet initialized, skipping update in onResume")
+        }
+    }
+
+    private var hasOfferedToMove = false
+
+    /** Older versions saved the received files in a public folder, visible to other apps */
+    private fun offerToMoveOldFiles() {
+        if (hasOfferedToMove || System.currentTimeMillis() < prefs.askAboutPublicFolderAfter) return
+        hasOfferedToMove = true
+        GlobalScope.launch(Dispatchers.IO) {
+            val count = PublicFolder(applicationContext).files().size
+            if (count == 0) return@launch
+            withContext(Dispatchers.Main) {
+                val isLocked = appLockManager.isAppCurrentlyLocked()
+                if (isLocked || isFinishing || isDestroyed) {
+                    hasOfferedToMove = false
+                    return@withContext
+                }
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle(getString(R.string.documents_in_public_folder, count))
+                    .setMessage(R.string.documents_move_explanation)
+                    .setPositiveButton(R.string.documents_move) { _, _ ->
+                        startActivity(DocumentsActivity.intent(this@MainActivity, moves = true))
+                    }
+                    .setNegativeButton(R.string.documents_not_now) { _, _ ->
+                        prefs.askAboutPublicFolderAfter = System.currentTimeMillis() + 7 * 24 * 60 * 60 * 1000L
+                    }
+                    .show()
+            }
         }
     }
 
@@ -1679,7 +1879,9 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
     override fun onDestroy() {
         super.onDestroy()
         if (isAppInitialized) {
-            try {
+            safeRun(TAG, this, onError = { e ->
+                LogUtils.e(TAG, "⚠️ Error during cleanup: ${e.message}")
+            }) {
                 unregisterReceiver(chatUpdateReceiver)
                 shaVerificationManager.cleanup()
                 keyboardSafetyManager.cleanup()
@@ -1688,14 +1890,19 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
                 val notificationManager = NotificationManagerCompat.from(this)
                 notificationManager.cancel(Constants.NOTIFICATION_ID)
                 LogUtils.e(TAG, "🛑 ForegroundService destroyed, notification removed")
-            } catch (e: IllegalArgumentException) {
-                LogUtils.e(TAG, "⚠️ Error during cleanup: ${e.message}")
             }
         }
     }
 
     override fun onPause() {
         super.onPause()
+
+        safeRun(TAG, this, onError = { e ->
+            // Receiver wasn't registered
+        }) {
+            screenReceiver?.let { unregisterReceiver(it) }
+            screenReceiver = null
+        }
         if (isAppInitialized) {
             AppStateTracker.onActivityPaused(this)
             weakInstance?.clear()
@@ -1707,7 +1914,9 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
 
 
     private fun handleIntentExtras() {
-        try {
+        safeRun(TAG, this, onError = { e ->
+            LogUtils.e("MAIN", "Error handling intent extras", e)
+        }) {
             if (intent?.getBooleanExtra("show_message", false) == true) {
                 val decodedText = intent.getStringExtra("decoded_text")
                 val sender = intent.getStringExtra("sender")
@@ -1734,8 +1943,6 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
                     }, 500)
                 }
             }
-        } catch (e: Exception) {
-            LogUtils.e("MAIN", "Error handling intent extras", e)
         }
     }
 
@@ -1761,6 +1968,19 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
         } else if (result.resultCode == RESULT_CANCELED) {
             LogUtils.e("MAIN", "Sound selection cancelled")
         }
+    }
+
+    private val receiptSoundPicker = registerForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { result ->
+        if (result.resultCode == RESULT_OK && this::soundManager.isInitialized) {
+            soundManager.receiptSoundChosen(getRingtoneUriFromIntent(result.data))
+            showReceiptSound()
+        }
+    }
+
+    private fun showReceiptSound() {
+        findViewById<TextView>(R.id.receipt_sound_name)?.text = soundManager.receiptSoundName()
     }
 
     private fun getRingtoneUriFromIntent(data: Intent?): Uri? {
@@ -1791,7 +2011,14 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
     }
 
     private fun getRealPathFromURI(uri: Uri): String? {
-        return try {
+        return safeRun(
+            tag = TAG,
+            context = this,
+            defaultValue = null,  // ← Valore di default in caso di errore
+            onError = { e ->
+                LogUtils.e("MainActivity", "Errore getRealPathFromURI", e)
+            }
+        ) {
             val contentResolver = contentResolver
             val displayName: String? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 contentResolver.query(uri, null, null, null, null)?.use { cursor ->
@@ -1807,8 +2034,6 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
             }
 
             val fileName = displayName ?: "imported_file_${System.currentTimeMillis()}"
-
-            // Crea file nella cache con il nome originale
             val tempFile = File(cacheDir, fileName)
 
             contentResolver.openInputStream(uri)?.use { inputStream ->
@@ -1817,9 +2042,6 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
                 }
                 tempFile.absolutePath
             }
-        } catch (e: Exception) {
-            LogUtils.e("MainActivity", "Errore getRealPathFromURI", e)
-            null
         }
     }
 
@@ -1846,6 +2068,13 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
             soundManager.showSoundSelectionDialog(this)
         }
 
+        showReceiptSound()
+        findViewById<View>(R.id.receipt_sound_container).setOnClickListener {
+            safeRun(TAG, this, onError = { showToast(getString(R.string.imposs_opening_sound_picker)) }) {
+                receiptSoundPicker.launch(soundManager.receiptSoundPicker())
+            }
+        }
+
         // Configure listener for vibrationToggle
         vibrationToggle.setOnCheckedChangeListener { _, isChecked ->
             prefs.vibrationEnabled = isChecked
@@ -1869,7 +2098,6 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
      * checks unencrypted values and redecrypt
      */
     fun showModifySmsChatNameDialog(conversation: ChatConversation) {
-
         val dialogView = layoutInflater.inflate(R.layout.dialog_associate_user, null)
 
         //all fields
@@ -1882,8 +2110,15 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
         noEditTextPhone.text = conversation.phoneNumber
 
         // IMPORTANT: Decrypt the password before displaying it
-        val decryptedPassword = try {
-            // Check if the stored value looks like encrypted data (contains non-printable chars or is very long)
+        // 🔥 safeRun con defaultValue = "" in caso di errore
+        val decryptedPassword = safeRun(
+            tag = TAG,
+            context = this,
+            defaultValue = "",  // ← Valore di default in caso di errore
+            onError = { e ->
+                LogUtils.e("MAIN", "❌ Error decrypting password for display", e)
+            }
+        ) {
             val storedPassword = conversation.contactName ?: ""
 
             // If it looks like encrypted data (contains characters that suggest it's encrypted)
@@ -1894,10 +2129,6 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
                 // If it doesn't look encrypted, it might already be plaintext
                 storedPassword
             }
-        } catch (e: Exception) {
-            LogUtils.e("MAIN", "❌ Error decrypting password for display", e)
-            // If decryption fails, show empty string instead of garbage
-            ""
         }
 
         // Set the decrypted password
@@ -1946,24 +2177,22 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
 
     private fun renameSmsChat(conversation: ChatConversation, newName: String) {
         Thread {
-            try {
+            safeRun(TAG, this, onError = { e ->
+                LogUtils.e("MAIN", "❌ Error renaming chat", e)
+                runOnUiThread {
+                    showToast(getString(R.string.error_renaming_chat), true)
+                }
+            }) {
                 runBlocking {
                     databaseActor.updateChatName(conversation.phoneNumber, newName)
                 }
 
                 prefs.updateChatName(conversation.phoneNumber, newName)
-
                 chatManager.updateChatName(conversation.phoneNumber, newName)
 
                 runOnUiThread {
                     loadChatConversations()
                     LogUtils.e("MAIN", "✅ Chat renamed: ${conversation.phoneNumber} -> $newName")
-                }
-
-            } catch (e: Exception) {
-                LogUtils.e("MAIN", "❌ Error renaming chat", e)
-                runOnUiThread {
-                    showToast(getString(R.string.error_renaming_chat), true)
                 }
             }
         }.start()
@@ -2028,38 +2257,28 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
             }
 
             // Save encrypted password
-            try {
+            safeRun(TAG, this, onError = { e ->
+                LogUtils.e("MAIN", "❌ Error protection settings", e)
+                showToast(getString(R.string.error_generic), true)
+                appProtectionToggle.isChecked = false
+            }) {
                 val encryptedPassword = CryptoManager.encryptSimplePassword(this, password)
                 prefs.appProtectionPassword = encryptedPassword
                 prefs.appProtectionEnabled = true
+
+                // Active immediately, not only after the next start
+                if (this::appLockManager.isInitialized) {
+                    appLockManager.startMonitoring()
+                    setupInactivityReset()
+                }
 
                 // ALWAYS show success Toast when SET is clicked (whether from toggle or app title)
                 showToast(getString(R.string.app_protection_set_success))
 
                 LogUtils.e("MAIN", "✅ APP protection enabled")
-            } catch (e: Exception) {
-                LogUtils.e("MAIN", "❌ Error protection settings", e)
-                showToast(getString(R.string.error_generic), true)
-                appProtectionToggle.isChecked = false
             }
 
             dialog.dismiss()
-        }
-    }
-
-    private fun setAppProtectionPassword(password: String) {
-        try {
-            // Save encrypted password
-            val encryptedPassword = CryptoManager.encryptSimplePassword(this, password)
-            prefs.appProtectionPassword = encryptedPassword
-            prefs.appProtectionEnabled = true
-
-            showToast(getString(R.string.app_protection_set_success))
-            LogUtils.e("MAIN", "✅ APP protection enabled")
-        } catch (e: Exception) {
-            LogUtils.e("MAIN", "❌ Error protection settings", e)
-            showToast(getString(R.string.error_generic), true)
-            appProtectionToggle.isChecked = false
         }
     }
 
@@ -2067,11 +2286,15 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
         // Simply disable protection with a Toast confirmation
         prefs.appProtectionEnabled = false
         prefs.appProtectionPassword = ""
+        if (this::appLockManager.isInitialized) {
+            appLockManager.stopMonitoring()
+        }
         showToast(getString(R.string.app_protection_disabled))
         LogUtils.e("MAIN", "✅ APP protection disabled")
     }
 
 
+    @RequiresApi(Build.VERSION_CODES.S)
     fun showPasswordPromptDialog() {
         if (!prefs.appProtectionEnabled) return
 
@@ -2091,7 +2314,6 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
         passwordInput.setOnEditorActionListener { _, actionId, _ ->
             if (actionId == EditorInfo.IME_ACTION_DONE || actionId == EditorInfo.IME_ACTION_GO) {
                 unlockButton.performClick()
-                true
             }
             false
         }
@@ -2139,14 +2361,23 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
 
     @RequiresApi(Build.VERSION_CODES.S)
     private fun verifyAppProtectionPassword(inputPassword: String): Boolean {
-        return try {
+        return safeRun(
+            tag = TAG,
+            context = this,
+            defaultValue = false,  // onError: false
+            onError = { e ->
+                LogUtils.e("MAIN", "❌ Error password verification", e)
+                prefs.appProtectionEnabled = false
+                appProtectionToggle.isChecked = false
+            }
+        ) {
             val storedEncryptedPassword = prefs.appProtectionPassword
 
             if (storedEncryptedPassword.isEmpty()) {
                 // No password saved - disable protection
                 prefs.appProtectionEnabled = false
                 appProtectionToggle.isChecked = false
-                return false
+                return@safeRun false
             }
 
             val decryptedPassword = CryptoManager.decryptSimplePassword(this, storedEncryptedPassword)
@@ -2169,15 +2400,7 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
             } else {
                 LogUtils.e("MAIN", "❌ Password wrong")
             }
-
             isCorrect
-        } catch (e: Exception) {
-            LogUtils.e("MAIN", "❌ Error password verification", e)
-
-            prefs.appProtectionEnabled = false
-            appProtectionToggle.isChecked = false
-
-            false
         }
     }
 
@@ -2192,7 +2415,9 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
     }
 
     private fun setupAppProtectionToggle() {
-        try {
+        safeRun(TAG, this, onError = { e ->
+            LogUtils.e("MAIN", "❌ Error setup app protection toggle", e)
+        }) {
             appProtectionToggle = findViewById(R.id.app_protection_toggle)
 
             appProtectionToggle.isChecked = prefs.appProtectionEnabled
@@ -2207,8 +2432,6 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
             }
 
             LogUtils.e("MAIN", "✅ App protection toggle initialised: ${prefs.appProtectionEnabled}")
-        } catch (e: Exception) {
-            LogUtils.e("MAIN", "❌ Error setup app protection toggle", e)
         }
     }
 
@@ -2217,6 +2440,7 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
      * If app lock is enabled: immediately activates the app protection lock screen
      * If app lock is disabled: enables it and shows password setup dialog
      */
+    @RequiresApi(Build.VERSION_CODES.S)
     fun onAppTitleClick(view: View) {
         LogUtils.e(TAG, "🔒 App title clicked")
 
@@ -2243,7 +2467,9 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
     }
 
     fun stopForegroundService() {
-        try {
+        safeRun(TAG, this, onError= { e ->
+            LogUtils.e(TAG, "❌ Error stopping foreground service", e)
+        }) {
             LogUtils.e(TAG, "🛑 stopForegroundService() called")
 
             // First, try to stop the service normally
@@ -2260,11 +2486,10 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
             notificationManager.cancel(2)  // NOTIFICATION_ID = 2
 
             LogUtils.e(TAG, "✅ All stop commands sent")
-        } catch (e: Exception) {
-            LogUtils.e(TAG, "❌ Error stopping foreground service", e)
         }
     }
 
+    @RequiresApi(Build.VERSION_CODES.S)
     private fun performManualShaVerification() {
         // only for user clicks
         shaVerificationManager.verifyApkIntegrity(
@@ -2276,6 +2501,7 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
         }
     }
 
+    @RequiresApi(Build.VERSION_CODES.S)
     private fun setupShaVerificationUI() {
         shaStatusIcon = findViewById(R.id.sha_status_icon)
         shaTimestamp = findViewById(R.id.sha_timestamp)
@@ -2320,6 +2546,7 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
     /**
      * Esegue verifica SHA
      */
+    @RequiresApi(Build.VERSION_CODES.S)
     private fun performShaVerification() {
         shaVerificationManager.verifyApkIntegrity(
             forceDownload = false
@@ -2331,6 +2558,7 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
     }
 
 
+    @RequiresApi(Build.VERSION_CODES.S)
     private fun handleShaVerificationResult(result: ShaVerificationManager.SHAVerificationResult) {
         isShaVerificationComplete = true
 
@@ -2682,7 +2910,12 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
 
         // Fetch available versions
         Thread {
-            try {
+            safeRun(TAG, this, onError = { e ->
+                LogUtils.e("MainActivity", "Error fetching versions", e)
+                runOnUiThread {
+                    latestVersionText.text = getString(R.string.update_check_failed)
+                }
+            }) {
                 val versions = fetchAvailableVersions()
 
                 runOnUiThread {
@@ -2893,11 +3126,6 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
                         versionsContainer.addView(versionButton)
                     }
                 }
-            } catch (e: Exception) {
-                LogUtils.e("MainActivity", "Error fetching versions", e)
-                runOnUiThread {
-                    latestVersionText.text = getString(R.string.update_check_failed)
-                }
             }
         }.start()
 
@@ -2987,7 +3215,9 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
                         explanationText?.text = getString(R.string.update_explanation_complete)
 
                         // PROCEED button - opens APK directly with system installer
-                        exitButton?.setOnClickListener {
+                        exitButton?.setOnClickListener @RequiresPermission(
+                            Manifest.permission.SCHEDULE_EXACT_ALARM
+                        ) {
                             dialog.dismiss()
 
                             val version = selectedVersion
@@ -3031,9 +3261,34 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
      * Launches APK installer independent of app lifecycle using AlarmManager
      * Works on all Android versions 7-16+
      */
+    @RequiresPermission(Manifest.permission.SCHEDULE_EXACT_ALARM)
     private fun launchInstallerIndependent(fileName: String) {
-        try {
+        safeRun(TAG, this, onError = { e ->
+            LogUtils.e(TAG, "❌ Error launching installer", e)
+            // Fallback: open Downloads folder
+            launchExplorerViaAlarm()
+        }) {
             LogUtils.e(TAG, "🚀 Launching installer independent of app")
+
+            // Check permission
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (!checkExactAlarmPermission()) {
+                    requestExactAlarmPermission(
+                        onGranted = {
+                            // Retry after user grants permission
+                            Handler(Looper.getMainLooper()).postDelayed({
+                                launchInstallerIndependent(fileName)
+                            }, 500)
+                        },
+                        onDenied = {
+                            // Fallback: use normal explorer
+                            showToast("Permission denied, opening explorer as fallback", true)
+                            launchExplorerViaAlarm()
+                        }
+                    )
+                    return
+                }
+            }
 
             // Get the APK file
             val apkFile = getApkFile(fileName)
@@ -3048,7 +3303,7 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
             // Create URI based on Android version
             val apkUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 // For Android 7+, use FileProvider
-                androidx.core.content.FileProvider.getUriForFile(
+                FileProvider.getUriForFile(
                     this,
                     "${packageName}.fileprovider",
                     apkFile
@@ -3098,35 +3353,24 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
                 PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
             )
 
-            // Use AlarmManager to launch after app dies
-            val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
-
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                alarmManager.setExactAndAllowWhileIdle(
-                    AlarmManager.RTC_WAKEUP,
-                    System.currentTimeMillis() + 300, // 300ms delay
-                    pendingIntent
-                )
+            // Use the safe alarm scheduler
+            if (!scheduleAlarmSafely(pendingIntent, 300)) {
+                // If scheduling fails, use direct intent
+                LogUtils.e(TAG, "⚠️ Alarm scheduling failed, using direct intent")
+                startActivity(installIntent)
             } else {
-                alarmManager.setExact(
-                    AlarmManager.RTC_WAKEUP,
-                    System.currentTimeMillis() + 300,
-                    pendingIntent
-                )
+                LogUtils.e(TAG, "✅ Installer alarm scheduled")
             }
-
-            LogUtils.e(TAG, "✅ Installer alarm scheduled")
-
-        } catch (e: Exception) {
-            LogUtils.e(TAG, "❌ Error launching installer", e)
-            // Fallback: open Downloads folder
-            launchExplorerViaAlarm()
         }
     }
 
 
     private fun launchExplorerViaAlarm() {
-        try {
+        safeRun(TAG, this, onError = { e ->
+            LogUtils.e(TAG, "❌ Error scheduling explorer via alarm", e)
+            // Fallback to regular explorer
+            launchExplorerIndependent()
+        }) {
             LogUtils.e(TAG, "⏰ Launching explorer via AlarmManager (nohup style)")
 
             // Create intent to open Downloads folder
@@ -3159,7 +3403,7 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
             )
 
             // Get AlarmManager
-            val alarmManager = getSystemService(Context.ALARM_SERVICE) as AlarmManager
+            val alarmManager = getSystemService(ALARM_SERVICE) as AlarmManager
 
             // Schedule to fire in 100ms (after we close the app)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -3183,17 +3427,12 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
             finishAffinity()
             finishAndRemoveTask()
 
-        } catch (e: Exception) {
-            LogUtils.e(TAG, "❌ Error scheduling explorer via alarm", e)
-
-            // Fallback to regular explorer
-            launchExplorerIndependent()
         }
     }
 
     private fun showInitStatus(message: String, showSpinner: Boolean = true) {
         runOnUiThread {
-            try {
+            safeRun(TAG, this) {
                 val initStatusText = findViewById<TextView>(R.id.init_status_text)
                 val chatRecyclerView = findViewById<RecyclerView>(R.id.chat_recycler_view)
 
@@ -3206,15 +3445,13 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
 
                     LogUtils.e("MAIN", "📢 INIT STATUS: $message")
                 }
-            } catch (e: Exception) {
-                // Ignore - view might not be ready yet
             }
         }
     }
 
     private fun hideInitStatus() {
         runOnUiThread {
-            try {
+            safeRun(TAG, this) {
                 val initStatusText = findViewById<TextView>(R.id.init_status_text)
                 val chatRecyclerView = findViewById<RecyclerView>(R.id.chat_recycler_view)
 
@@ -3222,14 +3459,14 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
                     initStatusText.visibility = View.GONE
                     chatRecyclerView.visibility = View.VISIBLE
                 }
-            } catch (e: Exception) {
-                // Ignore
             }
         }
     }
 
     private fun launchExplorerIndependent() {
-        try {
+        safeRun(TAG, this, onError = { e ->
+            LogUtils.e(TAG, "Error launching explorer", e)
+        }) {
             // For Android 10+ - Use DocumentsContract
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 val uri = DocumentsContract.buildDocumentUri(
@@ -3248,7 +3485,7 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
 
                 startActivity(intent)
             } else {
-                // For older Android - use ACTION_GET_CONTENT
+                // For older Android - use ACTION_GET_CONTENTf
                 val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
                     type = "*/*"
                     addCategory(Intent.CATEGORY_OPENABLE)
@@ -3268,65 +3505,6 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
                 finishAndRemoveTask()
             }, 500)
 
-        } catch (e: Exception) {
-            LogUtils.e(TAG, "Error launching explorer", e)
-        }
-    }
-    /**
-     * Open Downloads folder and trigger the APK file to open with installer
-     */
-    private fun openDownloadsFolderAndHighlightApk(apkFile: File) {
-        try {
-            LogUtils.e(TAG, "📂 Opening APK with installer: ${apkFile.absolutePath}")
-
-            // First, try to open the APK directly with the installer
-            // This works on most Android versions
-            val apkUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                // For Android 7+, we need to use FileProvider
-                val authority = "${packageName}.fileprovider"
-                androidx.core.content.FileProvider.getUriForFile(this, authority, apkFile)
-            } else {
-                Uri.fromFile(apkFile)
-            }
-
-            val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(apkUri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-
-            // Check if there's an app that can handle this (the package installer)
-            if (installIntent.resolveActivity(packageManager) != null) {
-                LogUtils.e(TAG, "📲 Launching package installer directly")
-                startActivity(installIntent)
-                return
-            }
-
-            // If direct install doesn't work, try to open the Downloads folder
-            // AND simultaneously broadcast the APK file to open
-            LogUtils.e(TAG, "📂 Falling back to Downloads folder with file open intent")
-
-            // Open Downloads folder
-            openDownloadsFolder()
-
-            // Also create a separate intent to open the APK file
-            // This will show a "Complete action using" dialog
-            Handler(Looper.getMainLooper()).postDelayed({
-                try {
-                    val openFileIntent = Intent(Intent.ACTION_VIEW).apply {
-                        setDataAndType(apkUri, "application/vnd.android.package-archive")
-                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    }
-                    startActivity(openFileIntent)
-                } catch (e: Exception) {
-                    LogUtils.e(TAG, "❌ Failed to open APK file", e)
-                }
-            }, 500)
-
-        } catch (e: Exception) {
-            LogUtils.e(TAG, "❌ Error in openDownloadsFolderAndHighlightApk", e)
-            openDownloadsFolder()
         }
     }
 
@@ -3373,163 +3551,12 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
         return null
     }
 
-    private fun proceedWithDownload(
-        selectedVersion: String,
-        dialog: AlertDialog,
-        versionsContainer: LinearLayout,
-        versionsLabel: TextView,
-        upgradeButton: Button,
-        cancelButton: Button,
-        downloadProgress: ProgressBar,
-        progressText: TextView
-    ) {
-        // Get references to all views
-        val versionsScrollview = dialog.findViewById<ScrollView>(R.id.versions_scrollview)
-        val explanationText = dialog.findViewById<TextView>(R.id.explanation_text)
-        val versionInstallingText = dialog.findViewById<TextView>(R.id.version_installing_text)
-        val downloadPathContainer = dialog.findViewById<LinearLayout>(R.id.download_path_container)
-        val downloadPathText = dialog.findViewById<TextView>(R.id.download_path_text)
-        val exitButton = dialog.findViewById<Button>(R.id.exit_button)
-
-        // Hide version selection completely
-        versionsScrollview?.visibility = View.GONE
-        versionsLabel.visibility = View.GONE
-        versionsContainer.visibility = View.GONE
-        upgradeButton.visibility = View.GONE
-
-        // Change cancel button text
-        cancelButton.text = getString(R.string.cancel)
-
-        // SHOW DOWNLOAD PATH CONTAINER
-        downloadPathContainer?.visibility = View.VISIBLE
-        val downloadsPath = getDownloadsFolderPath()
-        downloadPathText?.text = "$downloadsPath/nook-v$selectedVersion.apk"
-
-        // SHOW EXPLANATORY TEXT
-        explanationText?.visibility = View.VISIBLE
-
-        // Show progress
-        downloadProgress.visibility = View.VISIBLE
-        progressText.visibility = View.VISIBLE
-
-        versionInstallingText?.visibility = View.VISIBLE
-        versionInstallingText?.text = getString(R.string.downloading_version, selectedVersion)
-
-        // Start download
-        updateChecker.downloadAPKAndStopAPP(
-            version = selectedVersion,
-            onProgress = { progress ->
-                runOnUiThread {
-                    progressText.text = getString(R.string.downloading, progress)
-                    downloadProgress.progress = progress
-                }
-            },
-            onComplete = { success, result ->
-                runOnUiThread {
-                    if (success && result != null) {
-                        // Download completed successfully
-                        progressText.visibility = View.GONE
-                        downloadProgress.visibility = View.GONE
-                        versionInstallingText?.visibility = View.GONE
-
-                        // Update path text with actual final path
-                        downloadPathText?.text = result
-
-                        // SHOW EXIT BUTTON, HIDE CANCEL BUTTON
-                        cancelButton.visibility = View.GONE
-                        exitButton?.visibility = View.VISIBLE
-
-                        // Update explanation text for completion
-                        explanationText?.text = getString(R.string.update_explanation_complete)
-
-                        // PROCEED button - opens APK directly with system installer
-                        exitButton?.setOnClickListener {
-                            dialog.dismiss()
-
-                            // Get the APK file
-                            val version = selectedVersion
-                            val fileName = "nook-v$version.apk"
-                            val apkFile = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                                getApkFileFromMediaStore(fileName)
-                            } else {
-                                File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), fileName)
-                            }
-
-                            if (apkFile != null && apkFile.exists()) {
-                                try {
-                                    // Create URI with FileProvider for Android 7+
-                                    val apkUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                                        androidx.core.content.FileProvider.getUriForFile(
-                                            this@MainActivity,
-                                            "${packageName}.fileprovider",
-                                            apkFile
-                                        )
-                                    } else {
-                                        Uri.fromFile(apkFile)
-                                    }
-
-                                    // Intent to install the APK
-                                    val installIntent = Intent(Intent.ACTION_VIEW).apply {
-                                        setDataAndType(apkUri, "application/vnd.android.package-archive")
-                                        addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                    }
-
-                                    // First, launch the installer
-                                    startActivity(installIntent)
-
-                                    // Then close NooK after a brief delay
-                                    Handler(Looper.getMainLooper()).postDelayed({
-                                        stopForegroundService()
-                                        finishAffinity()
-                                        finishAndRemoveTask()
-                                    }, 1000)
-
-                                } catch (e: Exception) {
-                                    LogUtils.e(TAG, "❌ Failed to launch installer", e)
-                                    // Fallback: just open Downloads folder and close
-                                    openDownloadsFolder()
-                                    closeAppAfterDelay(killing = true, delay = 2000)
-                                }
-                            } else {
-                                LogUtils.e(TAG, "❌ APK file not found: $fileName")
-                                openDownloadsFolder()
-                                closeAppAfterDelay(killing = true, delay = 2000)
-                            }
-                        }
-
-
-                    } else {
-                        // Download failed
-                        progressText.text = getString(R.string.download_failed,
-                            result ?: getString(R.string.unknown_error))
-                        downloadProgress.visibility = View.GONE
-                        versionInstallingText?.visibility = View.GONE
-
-                        // Hide explanatory text on failure
-                        explanationText?.visibility = View.GONE
-
-                        cancelButton.text = getString(R.string.cancel)
-                        upgradeButton.visibility = View.GONE
-
-                        cancelButton.setOnClickListener {
-                            dialog.dismiss()
-                        }
-                    }
-                }
-            }
-        )
-
-        // Handle cancel button during download
-        cancelButton.setOnClickListener {
-            dialog.dismiss()
-        }
-    }
-
 
     @RequiresApi(Build.VERSION_CODES.S)
     private fun startForegroundNotification() {
-        try {
+        safeRun(TAG, this, onError = { e ->
+            LogUtils.e("MainActivity", "🔔 Error starting notification", e)
+        }) {
             LogUtils.d("MainActivity", "🔔 Starting foreground notification on API ${Build.VERSION.SDK_INT}")
 
             // Check if app is in foreground
@@ -3545,13 +3572,13 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
                 if (ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS)
                     == PackageManager.PERMISSION_GRANTED) {
                     LogUtils.d("MainActivity", "🔔 Notification permission granted, starting service")
-                    try {
-                        NotificationHelper.startForegroundNotification(this)
-                        // Clear pending flag
-                        prefs.putBoolean("pending_foreground_service", false)
-                    } catch (e: BackgroundServiceStartNotAllowedException) {
+                    safeRun(TAG, this, onError = { e ->
                         LogUtils.e("MainActivity", "🔔 Background start not allowed, will retry when app resumes")
                         prefs.putBoolean("pending_foreground_service", true)
+                    }) {
+                        val started = NotificationHelper.startForegroundNotification(this)
+                        // If not started: onResume will try again
+                        prefs.putBoolean("pending_foreground_service", !started)
                     }
                 } else {
                     LogUtils.d("MainActivity", "🔔 Notification permission not granted yet")
@@ -3559,34 +3586,15 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
             } else {
                 // Android 12 and below
                 LogUtils.d("MainActivity", "🔔 Android < 13, starting service directly")
-                try {
-                    NotificationHelper.startForegroundNotification(this)
-                    prefs.putBoolean("pending_foreground_service", false)
-                } catch (e: BackgroundServiceStartNotAllowedException) {
+                safeRun(TAG, this, onError = { e ->
                     LogUtils.e("MainActivity", "🔔 Background start not allowed, will retry")
                     prefs.putBoolean("pending_foreground_service", true)
+                }) {
+                    val started = NotificationHelper.startForegroundNotification(this)
+                    prefs.putBoolean("pending_foreground_service", !started)
                 }
             }
-        } catch (e: Exception) {
-            LogUtils.e("MainActivity", "🔔 Error starting notification", e)
         }
-    }
-
-    /**
-     * Show dialog with APK location and instructions
-     */
-    private fun showFileLocationDialog(apkPath: String) {
-        AlertDialog.Builder(this)
-            .setTitle(R.string.update_explanation_complete)
-            .setMessage(getString(R.string.manual_install_instructions, apkPath))
-            .setPositiveButton(R.string.open_downloads_folder) { _, _ ->
-                openDownloadsFolder()
-                closeAppAfterDelay(killing = true, delay = 2000)
-            }
-            .setNegativeButton(R.string.cancel) { _, _ ->
-                closeAppAfterDelay(killing = true, delay = 500)
-            }
-            .show()
     }
 
 
@@ -3594,14 +3602,19 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
      * Open Downloads folder as a separate app (not inside NooK)
      */
     private fun openDownloadsFolder() {
-        try {
+        safeRun(TAG, this, onError = { e ->
+            LogUtils.e(TAG, "Error in openDownloadsFolder", e)
+            showToast(getString(R.string.error_opening_folder), true)
+        }) {
             LogUtils.e(TAG, "📂 Opening Downloads folder as separate app")
 
             // Try multiple methods to open Downloads as a separate app
 
             // Method 1: For Android 10+ - Use ACTION_VIEW with DocumentsContract but with FLAG_ACTIVITY_NEW_TASK
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                try {
+                safeRun(TAG, this, onError = { e ->
+                    LogUtils.e(TAG, "Error opening Downloads with DocumentsContract", e)
+                }) {
                     val uri = DocumentsContract.buildDocumentUri(
                         "com.android.externalstorage.documents",
                         "primary:Download"
@@ -3620,13 +3633,13 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
                         startActivity(intent)
                         return
                     }
-                } catch (e: Exception) {
-                    LogUtils.e(TAG, "Error opening Downloads with DocumentsContract", e)
                 }
             }
 
             // Method 2: Use ACTION_GET_CONTENT with a file explorer - this opens as separate app
-            try {
+            safeRun(TAG, this, onError = { e ->
+                LogUtils.e(TAG, "Error opening file chooser", e)
+            }) {
                 val intent = Intent(Intent.ACTION_GET_CONTENT).apply {
                     type = "*/*"
                     addCategory(Intent.CATEGORY_OPENABLE)
@@ -3643,14 +3656,13 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
                 LogUtils.e(TAG, "📂 Launching file chooser as separate app")
                 startActivity(chooser)
                 return
-
-            } catch (e: Exception) {
-                LogUtils.e(TAG, "Error opening file chooser", e)
             }
 
             // Method 3: For Android 9 and below
             if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.P) {
-                try {
+                safeRun(TAG, this, onError = { e ->
+                    LogUtils.e(TAG, "Error opening Downloads folder", e)
+                }) {
                     val downloadsFolder = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
                     val uri = Uri.fromFile(downloadsFolder)
 
@@ -3666,13 +3678,13 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
                         startActivity(intent)
                         return
                     }
-                } catch (e: Exception) {
-                    LogUtils.e(TAG, "Error opening Downloads folder", e)
                 }
             }
 
             // Method 4: Try to open any file manager app directly
-            try {
+            safeRun(TAG, this, onError = { e ->
+                LogUtils.e(TAG, "Error launching DocumentsUI", e)
+            }) {
                 val intent = Intent(Intent.ACTION_MAIN).apply {
                     addCategory(Intent.CATEGORY_APP_FILES)
                     addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -3685,8 +3697,6 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
                     startActivity(intent)
                     return
                 }
-            } catch (e: Exception) {
-                LogUtils.e(TAG, "Error launching DocumentsUI", e)
             }
 
             // Last resort: Show a dialog with instructions
@@ -3700,9 +3710,6 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
                 .setPositiveButton(R.string.ok, null)
                 .show()
 
-        } catch (e: Exception) {
-            LogUtils.e(TAG, "Error in openDownloadsFolder", e)
-            Toast.makeText(this, getString(R.string.error_opening_folder), Toast.LENGTH_LONG).show()
         }
     }
 
@@ -3752,31 +3759,35 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
         }
 
         var connection: HttpURLConnection? = null
-        try {
+        return safeRun(
+            tag = TAG,
+            context = this,
+            defaultValue = null,
+            onError = { e ->
+                LogUtils.e("releaseDownload", "Failed to fetch SHA256", e)
+            }
+        ) {
             LogUtils.d("releaseDownload", "CALLING ${Constants.GITHUB_SHA256_URL}")
 
             val url = URL(uri)
             connection = url.openConnection() as HttpURLConnection
-            connection.requestMethod = "GET"
-            connection.connectTimeout = 15000
-            connection.readTimeout = 15000
-            connection.connect()
+            connection?.requestMethod = "GET"
+            connection?.connectTimeout = 15000
+            connection?.readTimeout = 15000
+            connection?.connect()
 
-            val responseCode = connection.responseCode
+            val responseCode = connection?.responseCode
             if (responseCode != HttpURLConnection.HTTP_OK) {
                 LogUtils.e("releaseDownload", "Server returned HTTP $responseCode")
-                return null
+                return@safeRun null
             }
 
-            // Read the text response exactly like we read the binary file
-            return connection.inputStream.bufferedReader().use { reader ->
+            // Read the text response
+            connection?.inputStream?.bufferedReader()?.use { reader ->
                 reader.readText().trim()
             }
-
-        } catch (e: Exception) {
-            LogUtils.e("releaseDownload", "Failed to fetch SHA256", e)
-            return null
-        } finally {
+        }.also {
+            // 🔥 finally: close connection
             connection?.disconnect()
         }
     }
@@ -3789,8 +3800,15 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
             return emptyList()
         }
 
-        return try {
-            LogUtils.d("releaseDownload","CALLING "+Constants.GITHUB_SHA256_URL)
+        return safeRun(
+            tag = TAG,
+            context = this,
+            defaultValue = emptyList(),
+            onError = { e ->
+                LogUtils.e("MainActivity", "Error fetching versions", e)
+            }
+        ) {
+            LogUtils.d("releaseDownload", "CALLING " + Constants.GITHUB_SHA256_URL)
             val content = fetchSha256FromGitHub(Constants.GITHUB_SHA256_URL)
 
             val versionPattern = Pattern.compile("v(\\d+\\.\\d+\\.\\d+\\.\\d+)")
@@ -3803,89 +3821,8 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
 
             versions.sortWith(UpdateChecker.VersionComparator())
             versions
-        } catch (e: Exception) {
-            LogUtils.e("MainActivity", "Error fetching versions", e)
-            emptyList()
         }
     }
-
-    /**
-     * Open APK directly with system package installer (bypassing explorer)
-     */
-    private fun openApkWithInstaller(apkFile: File) {
-        try {
-            LogUtils.e(TAG, "📲 Opening APK directly with package installer: ${apkFile.absolutePath}")
-
-            // Create URI for the APK file
-            val apkUri = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
-                // For Android 7+, use FileProvider
-                val authority = "${packageName}.fileprovider"
-                androidx.core.content.FileProvider.getUriForFile(this, authority, apkFile)
-            } else {
-                // For older Android, use direct file URI
-                Uri.fromFile(apkFile)
-            }
-
-            // Create intent for package installer
-            val intent = Intent(Intent.ACTION_VIEW).apply {
-                setDataAndType(apkUri, "application/vnd.android.package-archive")
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION) // Add this for safety
-            }
-
-            // Verify there's an app to handle this (should be package installer)
-            if (intent.resolveActivity(packageManager) != null) {
-                LogUtils.e(TAG, "✅ Package installer found, launching...")
-                startActivity(intent)
-
-                // Close app after launching installer
-                closeAppAfterDelay(killing = true, delay = 1500)
-
-            } else {
-                LogUtils.e(TAG, "❌ No package installer found")
-                // Fallback to showing the folder
-                openDownloadsFolder()
-                closeAppAfterDelay(killing = true, delay = 2000)
-            }
-
-        } catch (e: Exception) {
-            LogUtils.e(TAG, "❌ Error opening APK with installer", e)
-            // Fallback to showing the folder
-            openDownloadsFolder()
-            closeAppAfterDelay(killing = true, delay = 2000)
-        }
-    }
-
-    private fun closeAppAfterDelay(killing: Boolean = false, delay: Long = 1000) {
-        Handler(Looper.getMainLooper()).postDelayed({
-            try {
-                LogUtils.e(TAG, "🛑 CLOSING APP NOW (killing=$killing)")
-
-                // Always do clean shutdown first
-                stopForegroundService()
-                finishAffinity()
-                finishAndRemoveTask()
-
-                // If killing is true, force process termination after clean shutdown
-                if (killing) {
-                    LogUtils.e(TAG, "💀 FORCE KILLING PROCESS")
-                    // Small delay to let clean shutdown complete
-                    Thread.sleep(100)
-                    android.os.Process.killProcess(android.os.Process.myPid())
-                    System.exit(0)
-                }
-
-            } catch (e: Exception) {
-                LogUtils.e(TAG, "❌ Error during app close", e)
-                // Ultimate fallback
-                System.exit(0)
-            }
-        }, delay)
-    }
-
-
-    // Add this method to MainActivity.kt
 
     private fun showDecryptionFailures() {
         if (!BuildConfig.DEBUG) return
@@ -3903,7 +3840,7 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
 
         val failureText = failures.joinToString("\n\n---\n\n") { failure ->
             """
-        ${java.text.SimpleDateFormat("HH:mm:ss.SSS").format(failure.timestamp)}
+        ${SimpleDateFormat("HH:mm:ss.SSS").format(failure.timestamp)}
         Entity: ${failure.entityType}
         Field: ${failure.fieldName}
         Error: ${failure.exceptionMessage}
@@ -3922,7 +3859,9 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
 
     // Add a debug button or menu item to call this
     private fun addDebugFailuresButton() {
-        try {
+        safeRun(TAG, this, onError = { e ->
+            LogUtils.e("MAIN", "Failed to add debug failures button", e)
+        }) {
             if (!BuildConfig.DEBUG) return
 
             val debugButton = findViewById<ImageButton>(R.id.debug_failure_button)
@@ -3932,15 +3871,15 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
                     showDecryptionFailures()
                 }
             }
-        } catch (e: Exception) {
-            LogUtils.e("MAIN", "Failed to add debug failures button", e)
         }
     }
 
     private fun updateSystemBarsForSmsLoopback(isLoopbackMode: Boolean) {
         if (!BuildConfig.DEBUG) return  // Only in DEBUG mode
 
-        try {
+        safeRun(TAG, this, onError = { e ->
+            LogUtils.e("MAIN", "❌ Error updating system bars", e)
+        }) {
             val window = window
 
             if (isLoopbackMode) {
@@ -3948,34 +3887,640 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
                 window.statusBarColor = ContextCompat.getColor(this, android.R.color.holo_red_dark)
 
                 // For navigation bar
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                    window.navigationBarColor = ContextCompat.getColor(this, android.R.color.holo_red_dark)
-                }
+                window.navigationBarColor = ContextCompat.getColor(this, android.R.color.holo_red_dark)
 
                 // For light/dark icons based on background
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                    val decorView = window.decorView
-                    // Clear light status bar flag to ensure icons are light on dark background
-                    decorView.systemUiVisibility = decorView.systemUiVisibility and
-                            View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
-                }
+                val decorView = window.decorView
+                // Clear light status bar flag to ensure icons are light on dark background
+                decorView.systemUiVisibility = decorView.systemUiVisibility and
+                        View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR.inv()
 
                 LogUtils.e("MAIN", "🔴 System bars set to RED (SMS Loopback ON)")
             } else {
                 // SMS Loopback OFF - Restore default colors
                 window.statusBarColor = ContextCompat.getColor(this, R.color.intensive_green)
 
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.LOLLIPOP) {
-                    window.navigationBarColor = ContextCompat.getColor(this, R.color.intensive_green)
-                }
+                window.navigationBarColor = ContextCompat.getColor(this, R.color.intensive_green)
 
                 LogUtils.e("MAIN", "⚫ System bars restored to default (SMS Loopback OFF)")
             }
-        } catch (e: Exception) {
-            LogUtils.e("MAIN", "❌ Error updating system bars", e)
         }
     }
 
+
+    /**
+     * Show notification for file transfer progress
+     */
+    private fun updateFileTransferNotification(transferId: String, fileName: String, chunkIndex: Int, totalChunks: Int) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val channel = NotificationChannel(
+                "file_transfer_channel",
+                "File Transfers",
+                NotificationManager.IMPORTANCE_LOW
+            )
+            val notificationManager = getSystemService(NotificationManager::class.java)
+            notificationManager.createNotificationChannel(channel)
+        }
+
+        val notification = NotificationCompat.Builder(this, "file_transfer_channel")
+            .setContentTitle(getString(R.string.receiving_file))
+            .setContentText("$chunkIndex/$totalChunks")
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setProgress(totalChunks, chunkIndex, false)
+            .setOngoing(true)
+            .build()
+
+        val notificationManager = NotificationManagerCompat.from(this)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) {
+                notificationManager.notify(transferId.hashCode(), notification)
+            }
+        } else {
+            notificationManager.notify(transferId.hashCode(), notification)
+        }
+    }
+
+    /**
+     * Show notification for completed file transfer
+     */
+    @RequiresPermission(Manifest.permission.POST_NOTIFICATIONS)
+
+    /**
+     * Clear file transfer notification
+     */
+    private fun clearFileTransferNotification(transferId: String) {
+        val notificationManager = NotificationManagerCompat.from(this)
+        notificationManager.cancel(transferId.hashCode())
+    }
+
+    /**
+     * Add file received message to the appropriate chat
+     */
+    private fun addFileReceivedToChat(fileName: String, fileUri: Uri, phoneNumber: String) {
+        // Find the conversation for this phone number
+        val conversation = chatManager.getConversation(phoneNumber)
+        if (conversation != null) {
+            // Add system message to chat
+            val systemMessage = ChatMessage(
+                id = chatManager.generateMessageId(),
+                conversationId = conversation.id,
+                text = "📥 File received: $fileName",
+                sender = phoneNumber,
+                senderName = conversation.contactName,
+                isSent = true,
+                isSystemMessage = true,
+            )
+            chatManager.addMessageInChat(systemMessage, conversation)
+
+            // Refresh chat list
+            loadChatConversations()
+        }
+    }
+
+    /**
+     * Check if notification permission is granted (Android 13+)
+     */
+    private fun checkNotificationPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
+    /**
+     * Request notification permission (Android 13+)
+     */
+    private fun requestNotificationPermission() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1001)
+        }
+    }
+
+
+    private fun setupFileTransfer() {
+        // Only initialize if not in pure SMS mode
+        if (prefs.pureSmsMode) {
+            LogUtils.d(this, "MainActivity", "File transfer disabled (pure SMS mode)")
+            return
+        }
+
+        LogUtils.d(this, "MainActivity", "🔧 Setting up WebRTC file transfer manager (lazy mode)...")
+
+        // Create notification channel (only once, cheap operation)
+        WebRTCFileTransferNotifier.createNotificationChannel(this)
+        WebRTCFileTransferNotifier.registerResponseReceiver(this)
+
+        // Get singleton instance (doesn't initialize WebRTC yet)
+        fileTransferManager = FileTransferManagerWRAPPER.getInstance(this)
+
+        // ✅ DO NOT auto-initialize - wait until user actually sends a file
+        // ✅ DO NOT auto-subscribe - only subscribe when user initiates file transfer
+        LogUtils.d(this, "MainActivity", "⏸️ WebRTC lazy mode - will initialize only when sending files")
+    }
+
+
+
+    private fun subscribeToAllConversationInboxesWebRTC() {
+        // Only subscribe if NOT in pure SMS mode AND WebRTC is ready
+        if (prefs.pureSmsMode) {
+            LogUtils.d(this@MainActivity, "MainActivity", "⏭️ Skipping WebRTC subscription - Pure SMS mode active")
+            return
+        }
+
+        // Check if WebRTC is ready before subscribing
+        if (fileTransferManager?.isReadyForTransfer() != true) {
+            LogUtils.d(this@MainActivity, "MainActivity", "⏸️ WebRTC not ready yet, will subscribe when initialized")
+            return
+        }
+
+        GlobalScope.launch(Dispatchers.IO) {
+            // Get all conversations
+            val conversations = chatManager.getAllConversations()
+
+            // ✅ Track already subscribed to avoid duplicates
+            val alreadySubscribed = HashSet<String>()
+
+            for (conversation in conversations) {
+                val inboxId = conversation.phoneNumber
+
+                // ✅ Skip if already subscribed
+                if (alreadySubscribed.contains(inboxId)) {
+                    LogUtils.d(this@MainActivity, "MainActivity", "⏭️ Already subscribed to: ${sha256(inboxId).take(16)}")
+                    continue
+                }
+
+                // Hash for logging only
+                val hashedId = sha256(inboxId).take(16)
+                LogUtils.d(this@MainActivity, "MainActivity", "📭 Subscribing to inbox: $hashedId")
+
+                alreadySubscribed.add(inboxId)
+
+                // Create the listener as a separate variable for clarity
+                val incomingFileListener = object : WebRTCIncomingFileListener {
+                    override fun onProgress(transferId: String, chunkIndex: Int, totalChunks: Int,
+                                            fileName: String, fileSizeFormatted: String) {
+                        LogUtils.d(this@MainActivity, "MainActivity",
+                            "📥 Receiving file: $fileName - $chunkIndex/$totalChunks chunks ($fileSizeFormatted)")
+
+                        // Update notification
+                        updateFileTransferNotification(transferId, fileName, chunkIndex, totalChunks)
+                    }
+
+                    @RequiresPermission(Manifest.permission.POST_NOTIFICATIONS)
+                    override fun onComplete(transferId: String, fileName: String) {
+                        LogUtils.d(this@MainActivity, "MainActivity",
+                            "✅ File received: $fileName")
+
+                        clearFileTransferNotification(transferId)
+
+                        runOnUiThread {
+                            Toast.makeText(this@MainActivity, "✅ " + getString(R.string.file_received), Toast.LENGTH_LONG).show()
+                            loadChatConversations() // Refresh to show the new system message
+                        }
+                    }
+
+                    override fun onError(transferId: String, error: String?) {
+                        LogUtils.e(this@MainActivity, "MainActivity", "❌ Error receiving file: $error")
+                        clearFileTransferNotification(transferId)
+                        runOnUiThread {
+                            Toast.makeText(this@MainActivity, "Error receiving file: ${error ?: "Unknown error"}", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+
+                // Pass the listener to startReceivingFiles
+                fileTransferManager.startReceivingFiles(inboxId, incomingFileListener)
+            }
+
+            LogUtils.d(this@MainActivity, "MainActivity", "✅ Subscribed to ${alreadySubscribed.size} unique conversation inboxes")
+        }
+    }
+
+    // Add SHA256 helper to MainActivity
+    private fun sha256(input: String): String {
+        return return safeRun(
+            tag = TAG,
+            context = this,
+            defaultValue = "",
+            onError = { e ->
+                LogUtils.e("MainActivity", "Error generating SHA256", e)
+                "ERROR_HASH"
+            }
+        ) {
+            val digest = MessageDigest.getInstance("SHA-256")
+            val hash = digest.digest(input.toByteArray(Charsets.UTF_8))
+            hash.joinToString("") { "%02x".format(it) }
+        }
+    }
+
+    /**
+     * Updates the app icon badge with total unread message count
+     */
+    fun updateAppBadge() {
+        if (!isAppInitialized || !this::chatManager.isInitialized) return
+
+        // Check notification permission on Android 13+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) {
+                return
+            }
+        }
+
+        safeRun(TAG, this, onError = { e ->
+            LogUtils.e("MAIN", "❌ Error computing unread count", e)
+        }) {
+            val totalUnread = chatManager.getAllConversations()
+                .sumOf { it.unreadCount }
+
+            runOnUiThread {
+                safeRun(TAG, this, onError = { e ->
+                    LogUtils.e("MAIN", "❌ Error updating badge", e)
+                }) {
+                    // Samsung-specific badge update
+                    updateSamsungBadge(totalUnread)
+
+                    // Also update via notification for other launchers
+                    updateNotificationBadge(totalUnread)
+
+                    // 🔔 UPDATE FOREGROUND NOTIFICATION WITH UNREAD COUNT
+                    updateForegroundNotificationBadge(totalUnread)
+
+                    LogUtils.d("MAIN", "🔴 Badge set to: $totalUnread")
+                }
+            }
+        }
+    }
+
+    /**
+     * Updates the foreground service notification with unread message count
+     */
+    private fun updateForegroundNotificationBadge(unreadCount: Int) {
+        safeRun(TAG, this, onError = { e ->
+            LogUtils.e("MainActivity", "Error updating foreground notification", e)
+        }) {
+            val intent = Intent(this, ForegroundService::class.java)
+            intent.putExtra("unread_count", unreadCount)
+
+            // Check if service is already running
+            try {
+                if (isForegroundServiceRunning()) {
+                    // Service is running - just send the intent to update
+                    startService(intent)  // Use startService, not startForegroundService
+                } else {
+                    // Service not running - start it properly
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        startForegroundService(intent)
+                    } else {
+                        startService(intent)
+                    }
+                }
+            } catch (e: IllegalStateException) {
+                // Not allowed while the app is in background: expected, onResume will start it
+                LogUtils.d("MainActivity", "⏸️ Badge update postponed: app in background")
+                prefs.putBoolean("pending_foreground_service", true)
+            }
+        }
+    }
+
+    private fun isForegroundServiceRunning(): Boolean {
+        val manager = getSystemService(ACTIVITY_SERVICE) as ActivityManager
+        return manager.getRunningServices(Integer.MAX_VALUE)
+            .any { it.service.className == ForegroundService::class.java.name }
+    }
+
+    private fun updateSamsungBadge(count: Int) {
+        safeRun(TAG, this, onError = { e ->
+            LogUtils.e("MAIN", "❌ Samsung badge error", e)
+        }) {
+            val intent = Intent("android.intent.action.BADGE_COUNT_UPDATE").apply {
+                putExtra("badge_count", count)
+                putExtra("badge_count_package_name", packageName)
+                putExtra("badge_count_class_name", "${packageName}.MainActivity")
+            }
+            sendBroadcast(intent)
+            LogUtils.d("MAIN", "📱 Samsung badge intent sent: $count")
+        }
+    }
+
+    private fun updateNotificationBadge(count: Int) {
+        safeRun(TAG, this, onError = { e ->
+            LogUtils.e("MAIN", "❌ Notification badge error", e)
+        }) {
+            val notificationManager = NotificationManagerCompat.from(this@MainActivity)
+
+            // Always cancel the badge notification - we don't want it visible at all
+            safeRun(TAG, this) {
+                notificationManager.cancel(Constants.BADGE_NOTIFICATION_ID)
+            }
+
+            // Only Samsung gets a badge notification (Samsung handles it differently)
+            if (Build.MANUFACTURER.equals("samsung", ignoreCase = true)) {
+                if (count > 0) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                        val channel = NotificationChannel(
+                            Constants.BADGE_NOTIFICATION_CHANNEL_ID,
+                            "Badge",
+                            NotificationManager.IMPORTANCE_MIN
+                        ).apply {
+                            setShowBadge(true)
+                        }
+                        val nm = getSystemService(NotificationManager::class.java)
+                        nm.createNotificationChannel(channel)
+                    }
+
+                    val intent = Intent(this@MainActivity, MainActivity::class.java).apply {
+                        flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                    }
+
+                    val notification = NotificationCompat.Builder(
+                        this@MainActivity,
+                        Constants.BADGE_NOTIFICATION_CHANNEL_ID
+                    )
+                        .setContentTitle("NooK")
+                        .setContentText("$count")
+                        .setSmallIcon(R.drawable.ic_notification_badge)
+                        .setNumber(count)
+                        .setOngoing(false)
+                        .setAutoCancel(true)
+                        .setGroupSummary(false)
+                        .setContentIntent(
+                            PendingIntent.getActivity(
+                                this@MainActivity,
+                                0,
+                                intent,
+                                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+                            )
+                        )
+                        .build()
+
+                    safeRun(TAG, this, onError = { e ->
+                        LogUtils.e("MAIN", "❌ SecurityException on badge notify", e)
+                    }) {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                            when {
+                                ContextCompat.checkSelfPermission(
+                                    this@MainActivity,
+                                    Manifest.permission.POST_NOTIFICATIONS
+                                ) == PackageManager.PERMISSION_GRANTED -> {
+                                    // Permesso già concesso, mostra la notifica
+                                    notificationManager.notify(Constants.BADGE_NOTIFICATION_ID, notification)
+                                }
+                                ActivityCompat.shouldShowRequestPermissionRationale(
+                                    this@MainActivity,
+                                    Manifest.permission.POST_NOTIFICATIONS
+                                ) -> {
+                                    // Mostra una spiegazione del perché serve il permesso
+                                    AlertDialog.Builder(this@MainActivity)
+                                        .setTitle("Permesso notifiche richiesto")
+                                        .setMessage("Per mostrare il badge delle notifiche, è necessario concedere il permesso.")
+                                        .setPositiveButton("OK") { _, _ ->
+                                            ActivityCompat.requestPermissions(
+                                                this@MainActivity,
+                                                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                                                BADGE_NOTIFICATION_PERMISSION_REQUEST_CODE
+                                            )
+                                        }
+                                        .setNegativeButton("Annulla", null)
+                                        .show()
+                                }
+                                else -> {
+                                    // Richiedi direttamente il permesso
+                                    ActivityCompat.requestPermissions(
+                                        this@MainActivity,
+                                        arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                                        BADGE_NOTIFICATION_PERMISSION_REQUEST_CODE
+                                    )
+                                }
+                            }
+                        } else {
+                            // Android < 13, nessun permesso richiesto
+                            notificationManager.notify(Constants.BADGE_NOTIFICATION_ID, notification)
+                        }
+                    }
+                }
+            } else {
+                // LineageOS / AOSP / other ROMs - only update Samsung-style badge intent
+                updateSamsungBadge(count)
+            }
+        }
+    }
+
+
+    private fun testEmailConfiguration() {
+        // Only in DEBUG mode
+        if (!BuildConfig.DEBUG) {
+            LogUtils.d("MAIN", "📧 Email test skipped (not DEBUG mode)")
+            return
+        }
+
+        // verify credentials configured
+        if (!BuildConfig.EMAIL_CONFIGURED) {
+            LogUtils.e("MAIN", "📧 Email test FAILED - Credentials not configured!")
+            LogUtils.e("MAIN", "   EMAIL_FROM: ${BuildConfig.EMAIL_FROM}")
+            LogUtils.e("MAIN", "   EMAIL_TO: ${BuildConfig.EMAIL_TO}")
+            LogUtils.e("MAIN", "   SMTP_USERNAME: ${BuildConfig.SMTP_USERNAME}")
+            LogUtils.e("MAIN", "   SMTP_PASSWORD: ${if (BuildConfig.SMTP_PASSWORD.isNotEmpty()) "********" else "EMPTY"}")
+
+            runOnUiThread {
+                showToast("⚠️ Email not configured - check local.properties or env vars", true)
+            }
+            return
+        }
+
+        // Init ExceptionEmailSender
+        safeRun(TAG, this, onError = { e ->
+            LogUtils.e("MAIN", "📧 Failed to initialize ExceptionEmailSender", e)
+            runOnUiThread {
+                showToast("❌ Email init failed: ${e.message}", true)
+            }
+        }) {
+            // 🔥 SMTP_PORT è già un Int, usalo direttamente!
+            ExceptionEmailSender.initialize(
+                emailFrom = BuildConfig.EMAIL_FROM,
+                emailTo = BuildConfig.EMAIL_TO,
+                smtpHost = BuildConfig.SMTP_HOST,
+                smtpPort = BuildConfig.SMTP_PORT,
+                username = BuildConfig.SMTP_USERNAME,
+                password = BuildConfig.SMTP_PASSWORD,
+                useTls = true,
+                useAuth = true
+            )
+
+            LogUtils.d("MAIN", "📧 ExceptionEmailSender initialized successfully")
+            LogUtils.d("MAIN", "   SMTP_PORT: ${BuildConfig.SMTP_PORT}")
+
+            // Invia email di test DOPO 3 secondi (solo se sendStartupMail = true)
+            if (sendStartupMail) {
+                Handler(Looper.getMainLooper()).postDelayed({
+                    sendTestEmail()
+                }, 3000)
+            }
+
+        }
+    }
+
+
+    // ============================================================
+    // SEND TEST EMAIL
+    // ============================================================
+    // true = sends the "Hello world" mail at every start, to check the mail configuration.
+    // The mails with the exceptions do not depend on this.
+    private val sendStartupMail = false
+
+    private fun sendTestEmail() {
+        safeRun(TAG, this, onError = { e ->
+            LogUtils.e("MAIN", "❌ Error sending test email", e)
+            runOnUiThread {
+                showToast("❌ Email test error: ${e.message}", true)
+            }
+        }) {
+            if (!ExceptionEmailSender.isEnabled()) {
+                LogUtils.e("MAIN", "📧 ExceptionEmailSender not enabled")
+                return
+            }
+
+            val sender = ExceptionEmailSender(this)
+
+            // Crea un'eccezione di test per vedere il dump completo
+
+            val testException = null
+            /*
+            RuntimeException(
+                "🧪 TEST EXCEPTION - This is a test email from NooK\n" +
+                        "If you receive this, the email configuration works!\n" +
+                        "Timestamp: ${java.text.SimpleDateFormat("yyyy-MM-dd HH:mm:ss.SSS").format(java.util.Date())}"
+            )
+            */
+
+            val extraInfo = emptyMap<String, String>()
+            /* extra info
+            val extraInfo =
+            mapOf(
+                "Test Type" to "Startup Configuration Test",
+                "App Version" to BuildConfig.VERSION_NAME,
+                "App Version" to BuildConfig.VERSION_NAME,
+                "Build Type" to BuildConfig.BUILD_TYPE,
+                "Pure SMS Mode" to prefs.pureSmsMode.toString()
+            )
+            */
+            // Send mail msg
+            val success = sender.sendException(
+                throwable = testException,
+                tag = "STARTUP",
+                message = "🧪 NooK - Hello world!",
+                extraInfo = extraInfo
+            )
+
+            runOnUiThread {
+                if (success) {
+                    LogUtils.d("MAIN", "✅ Test email sent successfully!")
+                    //showToast("✅ Test email sent! Check your inbox.", false)
+                } else {
+                    LogUtils.e("MAIN", "❌ Failed to send test email")
+                    //showToast("❌ Test email failed - check log", true)
+                }
+            }
+
+        }
+    }
+
+
+    /**
+     * Checks if the app has permission to schedule exact alarms
+     */
+    @RequiresApi(Build.VERSION_CODES.S)
+    private fun checkExactAlarmPermission(): Boolean {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val alarmManager = getSystemService(ALARM_SERVICE) as AlarmManager
+            alarmManager.canScheduleExactAlarms()
+        } else {
+            // For Android 11 and below, permission is not required
+            true
+        }
+    }
+
+    /**
+     * Requests exact alarm permission from the user
+     * @param onGranted Callback executed when permission is granted
+     * @param onDenied Callback executed when permission is denied
+     */
+    @RequiresApi(Build.VERSION_CODES.S)
+    private fun requestExactAlarmPermission(
+        onGranted: () -> Unit,
+        onDenied: (() -> Unit)? = null
+    ) {
+        if (checkExactAlarmPermission()) {
+            onGranted()
+            return
+        }
+
+        // Explain to the user why permission is needed
+        AlertDialog.Builder(this)
+            .setTitle("Permission Required")
+            .setMessage("To complete automatic installation, you need to grant permission to schedule exact alarms.\n\nYou will be redirected to settings to enable it.")
+            .setPositiveButton("Settings") { _, _ ->
+                // Open app settings for SCHEDULE_EXACT_ALARM permission
+                val intent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM).apply {
+                    data = Uri.parse("package:$packageName")
+                }
+                startActivity(intent)
+            }
+            .setNegativeButton("Cancel") { _, _ ->
+                onDenied?.invoke()
+            }
+            .show()
+    }
+
+    /**
+     * Safely schedules an alarm with fallback for permission issues
+     * @param pendingIntent The PendingIntent to fire
+     * @param delayMillis Delay in milliseconds
+     * @return true if scheduled successfully, false otherwise
+     */
+    private fun scheduleAlarmSafely(pendingIntent: PendingIntent, delayMillis: Long): Boolean {
+        return try {
+            val alarmManager = getSystemService(ALARM_SERVICE) as AlarmManager
+
+            // Check if exact alarms are allowed
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                if (!alarmManager.canScheduleExactAlarms()) {
+                    LogUtils.e(TAG, "⛔ Cannot schedule exact alarms - permission denied")
+                    // Fallback: use set() instead of setExact()
+                    alarmManager.set(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + delayMillis, pendingIntent)
+                    return true
+                }
+            }
+
+            // Use setExact if permission is granted
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                alarmManager.setExactAndAllowWhileIdle(
+                    AlarmManager.RTC_WAKEUP,
+                    System.currentTimeMillis() + delayMillis,
+                    pendingIntent
+                )
+            } else {
+                alarmManager.setExact(
+                    AlarmManager.RTC_WAKEUP,
+                    System.currentTimeMillis() + delayMillis,
+                    pendingIntent
+                )
+            }
+            true
+        } catch (e: SecurityException) {
+            LogUtils.e(TAG, "SecurityException scheduling alarm - trying fallback", e)
+            // Fallback: use set() instead of setExact()
+            try {
+                val alarmManager = getSystemService(ALARM_SERVICE) as AlarmManager
+                alarmManager.set(AlarmManager.RTC_WAKEUP, System.currentTimeMillis() + delayMillis, pendingIntent)
+                true
+            } catch (e2: Exception) {
+                LogUtils.e(TAG, "Fallback also failed", e2)
+                false
+            }
+        }
+    }
 
 
 } // class

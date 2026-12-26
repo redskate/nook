@@ -8,16 +8,22 @@ object RootChecker {
 
 
     fun isDeviceRooted(context: Context): Boolean {
-        return try {
-            // Method 1: Check per build tags di ROM rootate
+        return safeRun(
+            tag = "RootChecker",
+            context = context,
+            defaultValue = false,
+            onError = { e ->
+                LogUtils.e(context, "RootChecker", "Error checking root", e)
+            }
+        ) {
+            // Method 1: Check build tags
             val buildTags = Build.TAGS
-            if (buildTags != null && (buildTags.contains("test-keys") ||
-                        buildTags.contains("debug"))) {
-                LogUtils.d(context, "RootChecker", "🔍 Root rilevato via build tags: $buildTags")
-                return true
+            if (buildTags != null && (buildTags.contains("test-keys") || buildTags.contains("debug"))) {
+                LogUtils.d(context, "RootChecker", "🔍 Root detected via build tags: $buildTags")
+                return@safeRun true
             }
 
-            // Method 2: Check per binaries SU
+            // Method 2: Check for SU binaries
             val paths = arrayOf(
                 "/system/app/Superuser.apk",
                 "/system/xbin/su",
@@ -37,119 +43,97 @@ object RootChecker {
 
             for (path in paths) {
                 if (fileExists(path)) {
-                    LogUtils.d(context, "RootChecker", "🔍 Root rilevato via path: $path")
-                    return true
+                    LogUtils.d(context, "RootChecker", "🔍 Root detected via path: $path")
+                    return@safeRun true
                 }
             }
 
-            val suPaths = arrayOf(
-                "which su",
-                "command -v su"
-            )
-
+            // Method 3: Check via which/command
+            val suPaths = arrayOf("which su", "command -v su")
             for (suPath in suPaths) {
-                try {
+                safeRun("RootChecker", onError = { _ -> /* Ignore */ }) {
                     val process = Runtime.getRuntime().exec(arrayOf("sh", "-c", suPath))
                     val reader = java.io.BufferedReader(java.io.InputStreamReader(process.inputStream))
                     val output = reader.readLine()
                     process.waitFor()
 
                     if (!output.isNullOrEmpty() && output.contains("su")) {
-                        LogUtils.d(context, "RootChecker", "🔍 SU trovato via which: $output")
-                        return true
+                        LogUtils.d(context, "RootChecker", "🔍 SU found via which: $output")
+                        return@safeRun
                     }
-                } catch (e: Exception) {
-                    // Ignore
                 }
             }
 
-            // Method 4: Check per Magisk Manager (per LineageOS con Magisk)
+            // Method 4: Check for Magisk Manager
             val packageManager = context.packageManager
-            try {
+            safeRun("RootChecker", onError = { _ -> /* Package not found */ }) {
                 packageManager.getPackageInfo("com.topjohnwu.magisk", 0)
-                LogUtils.d(context, "RootChecker", "🔍 Magisk Manager rilevato")
-                return true
-            } catch (e: Exception) {
-                // Package not found
+                LogUtils.d(context, "RootChecker", "🔍 Magisk Manager detected")
+                return@safeRun
             }
 
-            try {
+            safeRun("RootChecker", onError = { _ -> /* Package not found */ }) {
                 packageManager.getPackageInfo("eu.chainfire.supersu", 0)
-                LogUtils.d(context, "RootChecker", "🔍 SuperSU rilevato")
-                return true
-            } catch (e: Exception) {
-                // Package not found
+                LogUtils.d(context, "RootChecker", "🔍 SuperSU detected")
+                return@safeRun
             }
 
-            // Method 5: Check per debug system
-            try {
-                val debugProp = try {
+            // Method 5: Check debug system
+            safeRun("RootChecker", onError = { _ -> /* Ignore */ }) {
+                val debugProp = safeRun("RootChecker", defaultValue = null) {
                     Class.forName("android.os.SystemProperties")
                         .getMethod("get", String::class.java)
                         .invoke(null, "ro.debuggable") as String
-                } catch (e: Exception) {
-                    null
                 }
-
                 if (debugProp == "1") {
-                    LogUtils.d(context, "RootChecker", "🔍 Sistema debuggable rilevato (ro.debuggable=1)")
-                    return true
+                    LogUtils.d(context, "RootChecker", "🔍 Debuggable system detected (ro.debuggable=1)")
+                    return@safeRun
                 }
-            } catch (e: Exception) {
-                // Ignora errore
             }
 
             // Method 6: Check security property
-            try {
-                val secureProp = try {
+            safeRun("RootChecker", onError = { _ -> /* Ignore */ }) {
+                val secureProp = safeRun("RootChecker", defaultValue = "1") {
                     Class.forName("android.os.SystemProperties")
                         .getMethod("get", String::class.java)
                         .invoke(null, "ro.secure") as String
-                } catch (e: Exception) {
-                    "1"
                 }
-
                 if (secureProp == "0") {
-                    LogUtils.d(context, "RootChecker", "🔍 Sistema non sicuro (ro.secure=0)")
-                    return true
+                    LogUtils.d(context, "RootChecker", "🔍 Insecure system (ro.secure=0)")
+                    return@safeRun
                 }
-            } catch (e: Exception) {
-                // Ignor error
             }
 
-            false
-        } catch (e: Exception) {
-            LogUtils.e(context, "RootChecker", "Errore durante il check root", e)
             false
         }
     }
 
 
     fun isBootloaderUnlocked(): Boolean {
-        return try {
-            // Usa SystemProperties per maggiore affidabilità
-            val bootState = try {
+        return safeRun(
+            tag = "RootChecker",
+            defaultValue = false,
+            onError = { e ->
+                LogUtils.e(null, "RootChecker", "Error checking bootloader", e)
+            }
+        ) {
+            // Leggi le proprietà di sistema con safeRun annidati
+            val bootState = safeRun("RootChecker", defaultValue = null) {
                 Class.forName("android.os.SystemProperties")
                     .getMethod("get", String::class.java)
                     .invoke(null, "ro.boot.verifiedbootstate") as String?
-            } catch (e: Exception) {
-                null
             }
 
-            val bootFlavor = try {
+            val bootFlavor = safeRun("RootChecker", defaultValue = null) {
                 Class.forName("android.os.SystemProperties")
                     .getMethod("get", String::class.java)
                     .invoke(null, "ro.boot.flash.locked") as String?
-            } catch (e: Exception) {
-                null
             }
 
-            val bootVerified = try {
+            val bootVerified = safeRun("RootChecker", defaultValue = null) {
                 Class.forName("android.os.SystemProperties")
                     .getMethod("get", String::class.java)
                     .invoke(null, "ro.boot.veritymode") as String?
-            } catch (e: Exception) {
-                null
             }
 
             // Log per debug
@@ -172,15 +156,16 @@ object RootChecker {
                 }
                 else -> false
             }
-        } catch (e: Exception) {
-            LogUtils.e(null, "RootChecker", "Error checking bootloader", e)
-            false
         }
     }
 
 
     fun isUsbDebuggingEnabled(context: Context): Boolean {
-        return try {
+        return safeRun(
+            tag = "RootChecker",
+            defaultValue = false,
+            onError = { e -> false }
+        ) {
             val adbEnabled = android.provider.Settings.Global.getInt(
                 context.contentResolver,
                 android.provider.Settings.Global.ADB_ENABLED,
@@ -191,16 +176,16 @@ object RootChecker {
                 LogUtils.d(context, "RootChecker", "⚠️ USB debugging active")
             }
             adbEnabled
-        } catch (e: Exception) {
-            false
         }
     }
 
     private fun fileExists(path: String): Boolean {
-        return try {
+        return safeRun(
+            tag = "RootChecker",
+            defaultValue = false,
+            onError = { e -> false }
+        ) {
             java.io.File(path).exists()
-        } catch (e: Exception) {
-            false
         }
     }
 

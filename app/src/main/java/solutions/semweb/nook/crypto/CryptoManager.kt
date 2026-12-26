@@ -5,8 +5,8 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
-import androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale
 import androidx.core.content.edit
+import solutions.semweb.nook.BuildConfig
 import solutions.semweb.nook.Constants
 import solutions.semweb.nook.LogUtils
 import solutions.semweb.nook.MainActivity
@@ -14,6 +14,7 @@ import solutions.semweb.nook.PhoneUtils
 import solutions.semweb.nook.R
 import solutions.semweb.nook.SharedPreferencesManager
 import solutions.semweb.nook.chat.ChatManager
+import solutions.semweb.nook.safeRun
 import java.security.MessageDigest
 import java.security.SecureRandom
 import javax.crypto.Cipher
@@ -25,6 +26,8 @@ import javax.crypto.spec.SecretKeySpec
  * Manager centrale per tutte le operazioni di crittografia
  */
 object CryptoManager {
+    private const val TAG = "CryptoManager"
+
     // =============================================
     // 1. DECODING MESSAGES
     // =============================================
@@ -41,79 +44,66 @@ object CryptoManager {
         phoneNumber: String = "",
         timestamp: Long = 0
     ): DecodeResult {
-        return try {
-            var cleanMessage = MessageCleaner.cleanForDecoding(message)
-            LogUtils.d(null, "CryptoManager", "🔍 DECODING MESSAGE:")
-            LogUtils.d(null, "CryptoManager", "  Encoding used: $encoding")
-            LogUtils.d(null, "CryptoManager", "  Schema used: $scheme")
-            LogUtils.d(null, "CryptoManager", "  Sender: $phoneNumber")
-            LogUtils.d(null, "CryptoManager", "  Original message: '${message.take(50)}...'")
-            LogUtils.d(null, "CryptoManager", "  Cleaned message: '${cleanMessage.take(50)}...'")
+        var cleanMessage = MessageCleaner.cleanForDecoding(message)
+        LogUtils.d(null, TAG, "🔍 DECODING MESSAGE:")
+        LogUtils.d(null, TAG, "  Encoding used: $encoding")
+        LogUtils.d(null, TAG, "  Schema used: $scheme")
+        LogUtils.d(null, TAG, "  Sender: $phoneNumber")
+        LogUtils.d(null, TAG, "  Original message: '${message.take(50)}...'")
+        LogUtils.d(null, TAG, "  Cleaned message: '${cleanMessage.take(50)}...'")
 
-            val result = when (scheme.lowercase()) {
-                EncryptionMapper.ENCRYPTION_SISA -> {
-                    LogUtils.d(null, "CryptoManager", "  🔐 Decryption SiSa started...")
-                    if (context == null) {
-                        DecodeResult(
-                            original = message,
-                            decoded = "ERROR: Missing context for SiSa",
-                            scheme = scheme,
-                            encoding = encoding,
-                            success = false,
-                            notes = "Context null",
-                        )
-                    }
-                    else {
-                        cleanMessage = cleanMessage.substring(Constants.SMS_OBF_PREFIX.length) // eat prefix #e
-                        SisaCrypto.decryptMessage(context, phoneNumber, encoding,  encodingPassword, cleanMessage, timestamp)
-                        // result of method
-                    }
-                }
-                else -> {
-
-                    if (encoding != EncryptionMapper.ENCRYPTION_TEXT) {
-                        val base = EncryptionMapper.extractEncodingBase(encoding)
-                        val payload = message.substring(Constants.SMS_OBF_PREFIX.length) // eat prefix
-                        val decodedPayload: BaseXXXUtils.DecodeResult = BaseXXXUtils.decode(payload, base, encodingPassword)
-
-                        DecodeResult(
-                            original = message,
-                            decoded = decodedPayload.decoded,
-                            scheme = scheme,
-                            encoding = encoding,
-                            success = decodedPayload.success,
-                            notes = decodedPayload.notes
-                        )
-                    } else {
-                        DecodeResult(
-                            original = message,
-                            decoded = cleanMessage,
-                            scheme = scheme,
-                            encoding = encoding,
-                            success = true,
-                            notes = "Plaintext"
-                        )
-                    }
+        val result = when (scheme.lowercase()) {
+            EncryptionMapper.ENCRYPTION_SISA -> {
+                LogUtils.d(null, TAG, "  🔐 Decryption SiSa started...")
+                if (context == null) {
+                    DecodeResult(
+                        original = message,
+                        decoded = "ERROR: Missing context for SiSa",
+                        scheme = scheme,
+                        encoding = encoding,
+                        success = false,
+                        notes = "Context null",
+                    )
+                } else {
+                    cleanMessage = cleanMessage.substring(Constants.SMS_OBF_PREFIX.length) // eat prefix #e
+                    SisaCrypto.decryptMessage(context, phoneNumber, encoding, encodingPassword, cleanMessage, timestamp)
+                    // result of method
                 }
             }
+            else -> {
 
-            LogUtils.d(null, "CryptoManager", "  ✅ Decoding result:")
-            LogUtils.d(null, "CryptoManager", "    Success: ${result.success}")
-            LogUtils.d(null, "CryptoManager", "    Note: ${result.notes}")
-            LogUtils.d(null, "CryptoManager", "    Decoded: '${result.decoded.take(50)}...'")
+                if (encoding != EncryptionMapper.ENCRYPTION_TEXT) {
+                    val base = EncryptionMapper.extractEncodingBase(encoding)
+                    val payload = message.substring(Constants.SMS_OBF_PREFIX.length) // eat prefix
+                    val decodedPayload: BaseXXXUtils.DecodeResult = BaseXXXUtils.decode(payload, base, encodingPassword)
 
-            result
-        } catch (e: Exception) {
-            LogUtils.e(null, "CryptoManager", "❌ Error during coding", e)
-            DecodeResult(
-                original = message,
-                decoded = "ERROR: ${e.message}",
-                scheme = scheme,
-                encoding = encoding,
-                success = false,
-                notes = "Exception: ${e.javaClass.simpleName}",
-            )
+                    DecodeResult(
+                        original = message,
+                        decoded = decodedPayload.decoded,
+                        scheme = scheme,
+                        encoding = encoding,
+                        success = decodedPayload.success,
+                        notes = decodedPayload.notes
+                    )
+                } else {
+                    DecodeResult(
+                        original = message,
+                        decoded = cleanMessage,
+                        scheme = scheme,
+                        encoding = encoding,
+                        success = true,
+                        notes = "Plaintext"
+                    )
+                }
+            }
         }
+
+        LogUtils.d(null, TAG, "  ✅ Decoding result:")
+        LogUtils.d(null, TAG, "    Success: ${result.success}")
+        LogUtils.d(null, TAG, "    Note: ${result.notes}")
+        LogUtils.d(null, TAG, "    Decoded: '${result.decoded.take(50)}...'")
+
+        return result
     }
 
     // =============================================
@@ -131,29 +121,29 @@ object CryptoManager {
         encodingPassword: String = "",
         phoneNumber: String
     ): String {
-        LogUtils.d(null, "CryptoManager", "🔐 CODING FOR SENDING:")
-        LogUtils.d(null, "CryptoManager", "  Original text: '$text'")
-        LogUtils.d(null, "CryptoManager", "  Scheme: $scheme")
-        LogUtils.d(null, "CryptoManager", "  Encoding: $encoding")
-        LogUtils.d(null, "CryptoManager", "  Recipient: $phoneNumber")
+        LogUtils.d(null, TAG, "🔐 CODING FOR SENDING:")
+        LogUtils.d(null, TAG, "  Original text: '$text'")
+        LogUtils.d(null, TAG, "  Scheme: $scheme")
+        LogUtils.d(null, TAG, "  Encoding: $encoding")
+        LogUtils.d(null, TAG, "  Recipient: $phoneNumber")
 
         val encoded = when (scheme.lowercase()) {
             EncryptionMapper.ENCRYPTION_SISA -> {
                 if (context == null) {
-                    LogUtils.e(null, "CryptoManager", "❌ null context for SiSa - no encryption possible")
+                    LogUtils.e(null, TAG, "❌ null context for SiSa - no encryption possible")
                     text
                 } else
-                    //encryption AND coding here:
+                //encryption AND coding here:
                     SisaCrypto.encryptEncMessage(context, phoneNumber, text, encoding, encodingPassword)
-                }
+            }
             else -> {
                 when (encoding.lowercase()) {
                     //else encode plain text only (for those cases where encryption is outer law):
                     EncryptionMapper.ENCODING_BASE32 -> encodeWithBaseScheme( text, 32, encodingPassword, EncryptionMapper.ENCRYPTION_SCHEME_TEXT, EncryptionMapper.ENCODING_BASE32 )
                     EncryptionMapper.ENCODING_BASE64 -> encodeWithBaseScheme( text, 64, encodingPassword, EncryptionMapper.ENCRYPTION_SCHEME_TEXT, EncryptionMapper.ENCODING_BASE64 )
                     EncryptionMapper.ENCODING_BASE256 -> encodeWithBaseScheme( text, 256, encodingPassword, EncryptionMapper.ENCRYPTION_SCHEME_TEXT, EncryptionMapper.ENCODING_BASE256 )
-                     else-> {
-                        LogUtils.d(null, "CryptoManager", "  Plaintext wished (no obfuscation)")
+                    else-> {
+                        LogUtils.d(null, TAG, "  Plaintext wished (no obfuscation)")
                         text
                     }
                 }
@@ -161,8 +151,9 @@ object CryptoManager {
         }
 
         val finalMessage = "${Constants.SMS_OBF_PREFIX}$encoded"
-        LogUtils.d(null, "CryptoManager", "  Final message: '${finalMessage}'")
-        LogUtils.d(null, "CryptoManager", "  Final length: ${finalMessage.length}")
+        LogUtils.d(null, TAG, "  Final message raw: '${text}'")
+        LogUtils.d(null, TAG, "  Final message: '${finalMessage}'")
+        LogUtils.d(null, TAG, "  Final length: ${finalMessage.length}")
 
         return finalMessage
     }
@@ -170,7 +161,7 @@ object CryptoManager {
     fun encodeWithBaseScheme(text: String, base: Int, encodingPassword: String, prefix: String, logLabel: String): String {
         val encoded = BaseXXXUtils.encode(text.toByteArray(Charsets.UTF_8), base, encodingPassword)
         val result = if (prefix == EncryptionMapper.ENCRYPTION_SCHEME_TEXT) encoded else prefix + encoded
-        LogUtils.d(null, "CryptoManager", "  $logLabel coded: '${result.take(50)}...'")
+        LogUtils.d(null, TAG, "  $logLabel coded: '${result.take(50)}...'")
         return result
     }
 
@@ -184,20 +175,20 @@ object CryptoManager {
     fun isLikelyEncrypted(message: String): Boolean {
         val trimmed = message.trim()
 
-        LogUtils.d(null, "CryptoManager", "🔍 ENCRYPTION DETECTION:")
-        LogUtils.d(null, "CryptoManager", "  Message: '${trimmed.take(30)}...'")
-        LogUtils.d(null, "CryptoManager", "  Length: ${trimmed.length}")
+        LogUtils.d(null, TAG, "🔍 ENCRYPTION DETECTION:")
+        LogUtils.d(null, TAG, "  Message: '${trimmed.take(30)}...'")
+        LogUtils.d(null, TAG, "  Length: ${trimmed.length}")
 
         // 1. Check whether it starts with our prefix
         if (trimmed.startsWith(Constants.SMS_OBF_PREFIX)) {
-            LogUtils.d(null, "CryptoManager", "  ✅ SMS coded prefix detected: ${Constants.SMS_OBF_PREFIX}")
+            LogUtils.d(null, TAG, "  ✅ SMS coded prefix detected: ${Constants.SMS_OBF_PREFIX}")
             return true
         }
 
 
         // 2. Check whether it is a SiSa message
         if (SisaCrypto.isSisaEncrypted(trimmed)) {
-            LogUtils.d(null, "CryptoManager", "  🔐 SiSa prefix detected")
+            LogUtils.d(null, TAG, "  🔐 SiSa prefix detected")
             return true
         }
 
@@ -205,7 +196,7 @@ object CryptoManager {
         val cleanMessage = MessageCleaner.cleanForDecoding(trimmed)
 
         if (cleanMessage.isEmpty()) {
-            LogUtils.d(null, "CryptoManager", "  ⚠️ Empty clean message")
+            LogUtils.d(null, TAG, "  ⚠️ Empty clean message")
             return false
         }
 
@@ -233,9 +224,9 @@ object CryptoManager {
 
         val normalizedNumber = PhoneUtils.normalizePhoneNumber(phoneNumber)
 
-        LogUtils.d(context, "CryptoManager",
+        LogUtils.d(context, TAG,
             "💾 Saving configuration for: '$phoneNumber' (normalized: '$normalizedNumber')")
-        LogUtils.d(context, "CryptoManager", "  Schema: $scheme")
+        LogUtils.d(context, TAG, "  Schema: $scheme")
 
         if (encryptionPassword.isNotEmpty()) {
             val success = chatManager.updateChatEncryptionScheme(normalizedNumber, scheme, Constants.DEFAULT_encoding)
@@ -244,7 +235,10 @@ object CryptoManager {
                 chatManager.setEncryptionSchemeForChat(normalizedNumber, scheme)
 
                 // 2. ENCRYPT THE PASSWORD before storing!
-                try {
+                safeRun(TAG, context, onError = { e ->
+                    LogUtils.e(context, TAG, "❌ Failed to encrypt password", e)
+                    MainActivity.showToast(context.getString(R.string.error_encrypting_password), true)
+                }) {
                     // Use the same encryption method we use for app protection
                     val encryptedPassword = CryptoManager.encryptSimplePassword(context, encryptionPassword)
 
@@ -256,21 +250,16 @@ object CryptoManager {
                         prefs.prefs.edit {
                             putString("encryption_password_$normalizedNumber", encryptedPassword)
                         }
-                        LogUtils.d(context, "CryptoManager", "✅ Password successfully encrypted and verified")
+                        LogUtils.d(context, TAG, "✅ Password successfully encrypted and verified")
 
                         SisaKeyCache.clearKeysForPhoneNumber(context, normalizedNumber)
                         // Generate and save ECDH keys (using normalized phone)
                         generateAndStoreECDHKeys(context, normalizedNumber, encryptionPassword)
 
                     } else {
-                        LogUtils.e(context, "CryptoManager", "❌ Password encryption verification failed")
+                        LogUtils.e(context, TAG, "❌ Password encryption verification failed")
                         MainActivity.showToast(context.getString(R.string.error_encrypting_password), true)
-                        return
                     }
-                } catch (e: Exception) {
-                    LogUtils.e(context, "CryptoManager", "❌ Failed to encrypt password", e)
-                    MainActivity.showToast(context.getString(R.string.error_encrypting_password), true)
-                    return
                 }
 
                 // 3. Generate and save ECDH keys (using normalized phone)
@@ -308,40 +297,43 @@ object CryptoManager {
         password: String,
         forceRegenerate: Boolean = true
     ) {
-        try {
-            LogUtils.d(context, "CryptoManager", "🔐 Generation ECDH keys for: $phoneNumber")
+        LogUtils.d(context, TAG, "🔐 Generation ECDH keys for: $phoneNumber")
 
-            val prefs = SharedPreferencesManager.getInstance(context)
+        val prefs = SharedPreferencesManager.getInstance(context)
 
-            // 1. VERIFY VALID PASSWORD
-            if (password.isBlank()) {
-                LogUtils.e(context, "CryptoManager", "❌ Empty password")
-                MainActivity.showToast(context.getString(R.string.invalid_password), true)
+        // 1. VERIFY VALID PASSWORD
+        if (password.isBlank()) {
+            LogUtils.e(context, TAG, "❌ Empty password")
+            MainActivity.showToast(context.getString(R.string.invalid_password), true)
+            return
+        }
+
+        LogUtils.d(context, TAG, "  Password: ${password.take(5)}... (${password.length} char)")
+
+        // 2. WHETHER KEYS ALREADY EXIST...
+        val keysExist = hasECDHKeyForPhoneNumber(context, phoneNumber)
+
+        if (keysExist) {
+            if (forceRegenerate) {
+                LogUtils.d(context, TAG, "🔄 Re-generating existing keys")
+                MainActivity.showToast(context.getString(R.string.regenerating_keys), false)
+            } else {
+                MainActivity.showToast(context.getString(R.string.regeneration_suppressed_keys_exist), false)
                 return
             }
+        }
 
-            LogUtils.d(context, "CryptoManager", "  Password: ${password.take(5)}... (${password.length} char)")
+        // 3. DELETE EXISTING KEYS (if present)
+        if (keysExist) {
+            LogUtils.d(context, TAG, "🗑️ Deletion existing keys")
+            clearECDHKeyForPhoneNumber(context, phoneNumber)
+        }
 
-            // 2. WHETHER KEYS ALREADY EXIST...
-            val keysExist = hasECDHKeyForPhoneNumber(context, phoneNumber)
-
-            if (keysExist) {
-                if (forceRegenerate) {
-                    LogUtils.d(context, "CryptoManager", "🔄 Re-generating existing keys")
-                    MainActivity.showToast(context.getString(R.string.regenerating_keys), false)
-                } else {
-                    MainActivity.showToast(context.getString(R.string.regeneration_suppressed_keys_exist), false)
-                    return
-                }
-            }
-
-            // 3. DELETE EXISTING KEYS (if present)
-            if (keysExist) {
-                LogUtils.d(context, "CryptoManager", "🗑️ Deletion existing keys")
-                clearECDHKeyForPhoneNumber(context, phoneNumber)
-            }
-
-            // 4. Generate and save new keys
+        // 4. Generate and save new keys
+        safeRun(TAG, context, onError = { e ->
+            LogUtils.e(context, TAG, "❌ Error generating ECDH keys", e)
+            MainActivity.showToast(context.getString(R.string.error_generating_keys, e.message?.take(30)), true)
+        }) {
             val normalizedNumber = PhoneUtils.normalizePhoneNumber(phoneNumber)
                 .replace("[^A-Za-z0-9]".toRegex(), "_")
 
@@ -359,15 +351,11 @@ object CryptoManager {
             // 5. SAVE METADATA
             storeECDHMetadata(prefs, phoneNumber, "secp256r1")
 
-            LogUtils.d(context, "CryptoManager", "✅ Chiavi ${if (keysExist) "rigenerate" else "generate"}")
+            LogUtils.d(context, TAG, "✅ Chiavi ${if (keysExist) "rigenerate" else "generate"}")
             MainActivity.showToast(context.getString(R.string.keys_generated_success,
                 if (keysExist) context.getString(R.string.regenerated)
                 else context.getString(R.string.generated)
             ))
-
-        } catch (e: Exception) {
-            LogUtils.e(context, "CryptoManager", "❌ Error generating ECDH keys", e)
-            MainActivity.showToast(context.getString(R.string.error_generating_keys, e.message?.take(30)), true)
         }
     }
 
@@ -390,7 +378,7 @@ object CryptoManager {
 
         editor.apply()
 
-        LogUtils.d(context, "CryptoManager", "🗑️ ECDH keys deleted for: $phoneNumber")
+        LogUtils.d(context, TAG, "🗑️ ECDH keys deleted for: $phoneNumber")
     }
 
     fun hasECDHKeyForPhoneNumber(context: Context, phoneNumber: String): Boolean {
@@ -438,7 +426,7 @@ object CryptoManager {
             putString("sisa_ecdh_meta_$normalizedNumber", metadata)
         }
 
-        LogUtils.d(null, "CryptoManager", "📄 ECDH metadata saved")
+        LogUtils.d(null, TAG, "📄 ECDH metadata saved")
     }
 
     // =============================================
@@ -446,12 +434,10 @@ object CryptoManager {
     // =============================================
 
     fun hashPassword(password: String): String {
-        return try {
+        return safeRun(TAG, null, defaultValue = "") {
             val digest = MessageDigest.getInstance("SHA-256")
             val hash = digest.digest(password.toByteArray(Charsets.UTF_8))
             android.util.Base64.encodeToString(hash, android.util.Base64.NO_WRAP)
-        } catch (e: Exception) {
-            ""
         }
     }
 
@@ -466,20 +452,17 @@ object CryptoManager {
             return ""
         }
         // Decrypt the password before returning and test it
-        try {
+        return safeRun(TAG, context, defaultValue = "") {
             val decryptedPassword = decryptSimplePassword(context, encryptedPassword)
 
             // Verify we got something valid (not empty and not the same as encrypted string)
             if (decryptedPassword.isNotEmpty() && decryptedPassword != encryptedPassword) {
-                LogUtils.d(context, "CryptoManager", "✅ Password successfully decrypted")
-                return decryptedPassword
+                LogUtils.d(context, TAG, "✅ Password successfully decrypted")
+                decryptedPassword
             } else {
-                LogUtils.e(context, "CryptoManager", "❌ Password decryption returned invalid result")
-                return ""
+                LogUtils.e(context, TAG, "❌ Password decryption returned invalid result")
+                ""
             }
-        } catch (e: Exception) {
-            LogUtils.e(context, "CryptoManager", "❌ Failed to decrypt password", e)
-            return ""
         }
     }
 
@@ -493,19 +476,19 @@ object CryptoManager {
         //    On older Android, it might trigger permission request
         val myPhone = getOwnPhoneNumber(context)
 
-        LogUtils.d(context, "CryptoManager", "🔑 Automatic password generation")
-        LogUtils.d(context, "CryptoManager", "  Recipient: $buddyPhone")
-        LogUtils.d(context, "CryptoManager", "  My number: $myPhone")
+        LogUtils.d(context, TAG, "🔑 Automatic password generation")
+        LogUtils.d(context, TAG, "  Recipient: $buddyPhone")
+        LogUtils.d(context, TAG, "  My number: $myPhone")
 
         // 3. Verify we have both numbers
         if (myPhone.isEmpty()) {
-            LogUtils.w(context, "CryptoManager", "⚠️ Device number not available, using fallback")
+            LogUtils.w(context, TAG, "⚠️ Device number not available, using fallback")
             // Fallback to a generated password based on recipient only
             return generateFallbackPassword(buddyPhone)
         }
 
         if (buddyPhone.isEmpty()) {
-            LogUtils.w(context, "CryptoManager", "❌ Empty recipient number")
+            LogUtils.w(context, TAG, "❌ Empty recipient number")
             return generateSimplePassword(16) // Pure random fallback
         }
 
@@ -517,7 +500,7 @@ object CryptoManager {
         // 5. Generate password with format: phoneAphoneB
         val password = "$phoneA$phoneB"
 
-        LogUtils.d(context, "CryptoManager", "✅ Automatic password generated: ${password.take(5)}...")
+        LogUtils.d(context, TAG, "✅ Automatic password generated: ${password.take(5)}...")
         return password
     }
 
@@ -558,64 +541,79 @@ object CryptoManager {
     }
 
 
+    /**
+     * NB onla in DEBUG mode is used manualNumber!!!
+     */
+    /**
+     * NB onla in DEBUG mode is used manualNumber!!!
+     */
     fun getOwnPhoneNumber(context: Context): String {
-        return try {
-            // On Android 16+, we can get phone number without permission
-            val telephonyManager = context.getSystemService(Context.TELEPHONY_SERVICE) as android.telephony.TelephonyManager
+        // First, check if user has manually set their phone number in settings
+        val prefs = SharedPreferencesManager.getInstance(context)
+        val manualNumber = prefs.myPhoneNumber
 
-            val phoneNumber = when {
-                Build.VERSION.SDK_INT >= Build.VERSION_CODES.M -> {
-                    telephonyManager.line1Number ?: ""
-                }
-                else -> {
-                    @Suppress("DEPRECATION")
-                    telephonyManager.line1Number ?: ""
-                }
-            }
+        // Use manual number in DEBUG mode if available
+        if (BuildConfig.DEBUG && manualNumber.isNotEmpty()) {
+            LogUtils.d(context, TAG, "📱 Using manually configured phone number: $manualNumber")
+            return manualNumber
+        }
 
-            if (phoneNumber.isBlank()) {
-                LogUtils.d(context, "CryptoManager", "📱 Device number not available")
-                return ""
-            }
+        // Check if we have permission to read phone state
+        val hasPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            context.checkSelfPermission(android.Manifest.permission.READ_PHONE_STATE) == android.content.pm.PackageManager.PERMISSION_GRANTED
+        } else {
+            // On older Android, permission is granted at install time
+            true
+        }
 
-            val normalized = PhoneUtils.normalizePhoneNumber(phoneNumber)
-            LogUtils.d(context, "CryptoManager", "✅ Got device number: $normalized")
-            normalized
+        if (!hasPermission) {
+            LogUtils.w(context, TAG, "⚠️ READ_PHONE_STATE permission not granted")
 
-        } catch (e: SecurityException) {
-            // This happens on older Android if permission is missing
-            LogUtils.e(context, "CryptoManager", "❌ Security exception getting device number:", e)
-
-            // On Android 16+, we shouldn't get here
-            if (Build.VERSION.SDK_INT >= 36) {
-                LogUtils.d(context, "CryptoManager", "📱 Unexpected SecurityException on Android 16+")
-                return ""
-            }
-
-            // For older Android, request permission
+            // Request permission if we're in an Activity
             if (context is android.app.Activity) {
-                // Check if we should show permission dialog
-                if (shouldShowRequestPermissionRationale(
+                if (androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale(
                         context,
                         android.Manifest.permission.READ_PHONE_STATE
                     )
                 ) {
-                    // Show rationale dialog
                     showPhonePermissionRationale(context)
                 } else {
-                    // Request permission directly
                     context.requestPermissions(
                         arrayOf(android.Manifest.permission.READ_PHONE_STATE),
                         Constants.PERMISSION_REQUEST_READ_PHONE_STATE
                     )
                 }
             }
-            ""
-
-        } catch (e: Exception) {
-            LogUtils.e(context, "CryptoManager", "❌ Error getting device number:", e)
-            ""
+            return ""
         }
+
+        // Try to get phone number from system
+        return safeRun(
+            tag = TAG,
+            context = context,
+            defaultValue = "",
+            onError = { e ->
+                LogUtils.e(context, TAG, "❌ Error getting device number:", e)
+            }
+        ) {
+            val telephonyManager = context.getSystemService(Context.TELEPHONY_SERVICE) as android.telephony.TelephonyManager
+
+            val phoneNumber = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                telephonyManager.line1Number ?: ""
+            } else {
+                @Suppress("DEPRECATION")
+                telephonyManager.line1Number ?: ""
+            }
+
+            val normalized = PhoneUtils.normalizePhoneNumber(phoneNumber)
+            if (normalized.isNotEmpty()) {
+                LogUtils.d(context, TAG, "✅ Got device number: $normalized")
+            } else {
+                LogUtils.w(context, TAG, "⚠️ No device number available")
+            }
+            normalized
+        }
+
     }
 
 
@@ -642,12 +640,15 @@ object CryptoManager {
     fun requestPhoneStatePermission(context: Context) {
         // On Android 16+, this permission doesn't exist/do anything
         if (Build.VERSION.SDK_INT >= 36) {
-            LogUtils.d(context, "CryptoManager", "Android 16+ - READ_PHONE_STATE permission not needed")
+            LogUtils.d(context, TAG, "Android 16+ - READ_PHONE_STATE permission not needed")
             MainActivity.showToast("Phone number access not available on Android 16+", true)
             return
         }
 
-        try {
+        safeRun(TAG, context, onError = { e ->
+            LogUtils.e(context, TAG, "❌ Error opening settings", e)
+            MainActivity.showToast(context.getString(R.string.error_opening_settings_manual))
+        }) {
             val prefs = SharedPreferencesManager.getInstance(context)
 
             // Salva che stiamo aspettando il permesso
@@ -659,10 +660,6 @@ object CryptoManager {
             context.startActivity(intent)
 
             MainActivity.showToast(context.getString(R.string.open_settings_phone_permission))
-
-        } catch (e: Exception) {
-            LogUtils.e(context, "CryptoManager", "❌ Error opening settings", e)
-            MainActivity.showToast(context.getString(R.string.error_opening_settings_manual))
         }
     }
 
@@ -736,7 +733,7 @@ object CryptoManager {
      * Encrypt using a simple but reasonably secure password
      */
     fun encryptSimplePassword(context: Context, password: String): String {
-        return try {
+        return safeRun(TAG, context, defaultValue = "") {
             // Deriva una chiave da un valore stabile del dispositivo
             val deviceId = Settings.Secure.getString(
                 context.contentResolver,
@@ -759,16 +756,13 @@ object CryptoManager {
             System.arraycopy(encryptedBytes, 0, combined, iv.size, encryptedBytes.size)
 
             android.util.Base64.encodeToString(combined, android.util.Base64.DEFAULT)
-        } catch (e: Exception) {
-            LogUtils.e(context, "CryptoManager", "❌ Error encrypting simple password", e)
-            ""
         }
     }
 
     fun decryptSimplePassword(context: Context, encryptedPassword: String): String {
-        return try {
+        return safeRun(TAG, context, defaultValue = "") {
             if (encryptedPassword.isEmpty()) {
-                return ""
+                return@safeRun ""
             }
 
             // Derive same key
@@ -782,8 +776,8 @@ object CryptoManager {
             // Decode and separate IV from data
             val combined = android.util.Base64.decode(encryptedPassword, android.util.Base64.DEFAULT)
             if (combined.size < 12) {
-                LogUtils.e(context, "CryptoManager", "❌ Encrypted data too short")
-                return ""
+                LogUtils.e(context, TAG, "❌ Encrypted data too short")
+                return@safeRun ""
             }
 
             val iv = combined.copyOfRange(0, 12) // IV per GCM
@@ -794,24 +788,23 @@ object CryptoManager {
 
             val decryptedBytes = cipher.doFinal(encryptedBytes)
             String(decryptedBytes, Charsets.UTF_8)
-        } catch (e: Exception) {
-            LogUtils.e(context, "CryptoManager", "❌ Error decrypting simple password", e)
-            ""
         }
     }
 
 
     private fun deriveMasterKey(deviceId: String): SecretKey {
-        // Use PBKDF2 to derive a safe key
-        val salt = "nook_app_protection_salt_2024".toByteArray(Charsets.UTF_8)
-        val factory = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
-        val spec = javax.crypto.spec.PBEKeySpec(
-            deviceId.toCharArray(),
-            salt,
-            100000, // iteration count
-            256 // key length
-        )
-        val tmpKey = factory.generateSecret(spec)
-        return SecretKeySpec(tmpKey.encoded, "AES")
+        return safeRun(TAG, null, defaultValue = SecretKeySpec(ByteArray(32), "AES")) {
+            // Use PBKDF2 to derive a safe key
+            val salt = "nook_app_protection_salt_2024".toByteArray(Charsets.UTF_8)
+            val factory = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+            val spec = javax.crypto.spec.PBEKeySpec(
+                deviceId.toCharArray(),
+                salt,
+                100000, // iteration count
+                256 // key length
+            )
+            val tmpKey = factory.generateSecret(spec)
+            SecretKeySpec(tmpKey.encoded, "AES")
+        }
     }
 }

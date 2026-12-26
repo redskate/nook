@@ -1,87 +1,101 @@
-Welcome to NooK!   (No one Knows)   [https://semweb.solutions/nook/]
+# NooK · No One Knows
 
-Private Android SMS Messaging Powered by AES-256 Encryption
+**Strongly encrypted SMS for Android. Optional NooK relay for encrypted calls, voice messages, videos and documents.**
 
-Secure. Simple. Offline.
+Open source · AES-256 · Post-quantum ready · No Google services
 
-NOOK transforms your everyday SMS into truly private conversations. Built directly on the cellular network, it requires to operate zero internet connection and collects/shares absolutely no data. Checks over the Internet for possible APK modifications using SHA release check. Your privacy isn't just a feature—it's the foundation.
+[Website](https://semweb.solutions/nook/) · [Download](https://github.com/redskate/nook/releases) · [Installation guide](https://semweb.solutions/nook/install.html) · [FAQ](https://semweb.solutions/nook/faq.html)
 
-✨ Why Choose NooK?
+Version 1.9.126.426 · Android 8 and later · English, Italian, German, French
 
-    Military-Grade Encryption: Your messages are secured with AES-256 before they ever leave your device.
+NooK encrypts the SMS between you and the people you trust. SMS work without Internet. Optionally, NooK's own Internet-based relay adds everything that is too big for an SMS. It is free of charge, and it cannot read what you encrypt. No account, no advertising, no trackers.
 
-    No Internet? No Problem: Communicate securely using the existing SMS infrastructure, even in areas with no data signal.
+Your partner needs NooK too.
 
-    Your Data Stays Yours: We don't collect, store, or share anything. No trackers, no analytics, no cloud servers.
+## Features
 
-    Open Source & Transparent: The entire codebase is public for anyone to audit. No secrets, no backdoors.
+**Messages**
+- SMS encrypted with AES-256-GCM. When you are both connected to the relay, messages can use it instead of SMS.
+- Optional receipts: your partner could decrypt the message, could not, or has seen it.
+- Encrypted photos, voice messages and video messages, taken inside the chat and never stored in the gallery.
+- Documents are kept encrypted inside NooK. A copy leaves only with "Save as…".
+- Files wait on your phone, encrypted, and leave by themselves when you are both connected.
 
-🚀 Quick Installation Guide from Android 8 (Oreo) on
+**Calls**
+- A new key for every call, checked with your shared password.
+- If your partner is not connected, an encrypted SMS makes their phone ring.
+- The screen shows how good the connection is. After an interruption the call stays open for up to one minute and reconnects by itself.
+- Nobody answers? NooK can call again automatically. Not a good moment? "Call me back in 10 minutes, 30 minutes or an hour".
 
-Ready to take control of your SMS privacy? Getting started is easy.
+**Protection**
+- Exchange the key with a QR code, from screen to camera, in a few seconds.
+- App lock, encrypted database, no screenshots, warnings about third-party keyboards and rooted phones.
+- **Pure SMS mode:** one switch turns off relay, calls, files and the automatic checks on GitHub.
 
-    Download the App
+## Installation
 
-        Download the latest NooK APK [https://semweb.solutions/nook/nook.apk] directly or from here in [https://github.com/redskate/nook/tree/master/app/releases]
+NooK is not on the Play Store, by choice. Install it with [Obtainium](https://obtainium.imranr.dev/), which also keeps it up to date, with a computer and ADB, or by hand from the [releases](https://github.com/redskate/nook/releases). The [installation guide](https://semweb.solutions/nook/install.html) explains each way.
 
-        Note: Due to its SMS permissions, NooK is 🚫 not available on the Google Play Store.
+Play Protect may warn you or block the installation, because NooK reads and sends SMS and does not come from the Play Store. You do not have to believe us: the code is here.
 
-    Thus: Enable Installation from Unknown Sources
+First steps:
+1. Read the notice and grant the permissions.
+2. Create a chat with your partner.
+3. Exchange a key with the QR code, or agree on a password by voice.
 
-        On your Android device, go to Settings > Security.
+**A new chat starts with encoding only, without a password: this is not secure.** Exchange a key before you write anything private.
 
-        In your device settings on privacy and security, enable the option "Install unknown apps" or "Allow from this source" or "disable APP block" for your file manager or browser (You may always enable that again after this installation).
+## Security
 
-    NB: Android installer will want to "understand" that the APP be potentially dangerous
-    Well: maybe "potential-ly". But not dangerous at all -> see the code (SmsReceiver, SmsSender, SmsScanner) - NooK is safe.
-    
-    💡 In the Warning Android Instalation Popup, CHOOSE "more details" and then CONFIRM (INSTALL) ANYWAY  
-    
-    🚀 Launch NooK APP
-    
-    ❗ READ and Accept disclaimer (!!) & Grant 3 Permissions
+| | |
+|---|---|
+| Messages (SiSa) | AES-256-GCM. The keys come from your shared password through PBKDF2 and change every day. |
+| QR key | Random, more than 256 bits. It never travels over any network. |
+| Calls | ECDH P-256 for every call, mixed with the shared password. |
+| Files | High: AES-256 with the shared password. Low: only encoded, not encrypted. |
 
-        Open the downloaded APK file and follow the installation prompts.
+"Post-quantum ready" means: with a strong shared secret, such as the QR key, no known quantum attack is practical. The future weakness of ECDH does not open the calls, because the shared secret is part of the key. NooK does not use new post-quantum algorithms such as ML-KEM: you exchange the key yourselves, not over the network.
 
-        When prompted, grant the necessary permissions (like SMS and contacts). These are required only for the app to function—to send, receive, and encrypt messages for your trusted contacts. We never misuse them.
+What you should know:
+- A short or obvious password is the weak point, not AES-256. Use the QR code, eight random words, or at least 32 random characters.
+- Never exchange the key through NooK or SMS: that is the very path you want to protect.
+- Your mobile operator sees who sends an SMS to whom and when.
+- The relay sees IP addresses, connection times, the amount of data, and the name, size and comment of files. It can also read what you send with the Low level. It cannot read encrypted messages, calls or files sent with the High level, and it stores nothing.
+- Whoever learns your password can also read earlier messages they have intercepted.
+- There is no copy of your passwords, chats or documents anywhere else. Uninstalling NooK deletes them. Export the chats you want to keep.
 
-    Start Chatting Securely!
+NooK has not been audited by an independent company. Read the code, check it, and tell us what you find.
 
-        Open NooK, select a contact, make it to trusted contact, and set a shared secret (a password you both agree on). Share the secret by voice (more secure) or paper.
+## When does NooK send an SMS?
 
-        That's it! Your messages are now encrypted end-to-end.
+- Your messages, when you press send and are not both connected to the relay.
+- After you confirm: an SMS that asks your partner's NooK to connect, for a call or a waiting file. If you start automatic call back, each attempt may need one.
+- Receipts, if your partner has asked for them or you have both switched on "seen".
 
-⚠️ A Note on App Permissions
+SMS cost what your operator charges.
 
-You might see a cyclic warning from Google Play Protect or other virus scanners. This is a known false positive triggered by the app's access to SMS permissions.
+## Build it yourself
 
-    Why this happens: Scanners often flag any app with SMS permissions as potential malware.
+You need a current Android Studio and the Android SDK 36. Keys and passwords are not in the code: the build reads them from environment variables.
 
-    The Truth: NooK is 100% safe and open source - see yourself. It only sends an SMS when you press NooK's send button in one chat, stores all data encrypted on your phone and keeps them there.
+| Variable | For |
+|---|---|
+| `NOOK_KEYSTORE_PATH`, `NOOK_KEYSTORE_PASSWORD`, `NOOK_KEY_ALIAS`, `NOOK_KEY_PASSWORD` | signing |
+| `SIGNALING_RELAY_URL`, `SIGNALING_RELAY_SECRET_KEY` | your own relay. Without them there are no calls and no files; SMS work. |
+| `NOOK_SMTP_…`, `NOOK_EMAIL_…` | optional error mails, debug builds only |
 
-    Install with Confidence: A permanent notification reminds you the app is active and safe.
+An app signed with another key cannot be installed over the official one.
 
-📖 First-Time User Tips
+## Contributing
 
-    Set Up NooK App Lock: Immediately enable the fingerprint or PIN lock in settings to secure the app when you're away.
+Bug reports and suggestions are welcome as [issues](https://github.com/redskate/nook/issues). Please never post a password, a key or a private message.
 
-    Share Secrets Safely: Agree on your shared passwords with contacts through a secure secondary channel (like a quick call or in person) before starting a conversation. However, due to the Default Base256 encryption set, you might also use NooK fresh created chat to agree on encryption / encoding passwords (use with parsimony).
+For questions: support@semweb.solutions
 
-    Understand What's Visible: While your message content is encrypted, standard SMS metadata (like the sender's phone number and timestamp) remains visible to your cellular carrier—just like with any regular text message.
+## License
 
-🚫 Important Notes
+[GNU GPL v3](LICENSE). The QR code part contains files of [ZXing](https://github.com/zxing/zxing), Apache License 2.0.
 
-    Android seems to restrict more and more the APPs registered by GOOGLE Play Store, the official APP store of GOOGLE for Android standard OS phones.
-    You might search in the refurbed market for a good pixel phone (my suggestion: pixel 5).
-    
-    Here what you can do, in case you'd NEED NooK:
+NooK is free: it is a gift for whoever might need it.
 
-    1. Look for and install other APP archives like F-DROID [https://f-droid.org] or AURORA [https://store.auroraoss.com]. You will have to search for their APK directly and install first the archive's APK or follow their instructions, then from there NooK (if present).
-    2. Consider using a phone with unlocked bootloader, install a custom ROM like lineage [https://lineageos.org/], e/OS [https://e.foundation/e-os/] or another one here: [https://keepandroidopen.org] and proceed with step 1. 
-    3. Root your device and "de-google" it. Your device should belong to you. Note: Rooting may prevent you to use identity and banking APPs. Keep a second phone for safe communication only! 
-
-    Currently to my knowledge the GOOGLE (!) pixel smartphones have an unlockable bootloader allowing to install a more freedom friendly custom ROM.
-
-Welcome to a world where your conversations are truly your own. With NooK, No One Knows.
-
-
+semweb © 2027 · co-shaped with Claude (Anthropic) · [Keep Android open!](https://keepandroidopen.org/)

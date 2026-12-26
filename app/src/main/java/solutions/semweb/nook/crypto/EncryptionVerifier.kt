@@ -4,10 +4,11 @@ package solutions.semweb.nook.crypto
 import android.content.Context
 import solutions.semweb.nook.BuildConfig
 import solutions.semweb.nook.LogUtils
+import solutions.semweb.nook.safeRun
 
 /**
  * Verifies encryption operations immediately after they happen
- * to catch failures at the source
+ * to safecatch failures at the source
  */
 object EncryptionVerifier {
     private const val TAG = "EncryptionVerifier"
@@ -38,14 +39,14 @@ object EncryptionVerifier {
             var attempt = 1
 
             while (attempt <= MAX_RETRIES) {
-                try {
+                val encrypted = safeRun(TAG, context, defaultValue = null as String?) {
                     // Encrypt
-                    val encrypted = AppCryptoManager.encrypt64Value(plainText)
+                    val encryptedValue = AppCryptoManager.encrypt64Value(plainText)
 
                     // Verify immediately
                     verifyEncryption(
                         original = plainText,
-                        encrypted = encrypted,
+                        encrypted = encryptedValue,
                         fieldName = fieldName,
                         entityType = entityType,
                         context = context,
@@ -54,29 +55,44 @@ object EncryptionVerifier {
                         attempt = attempt
                     )
 
+                    encryptedValue // return encrypted value on success
+                }
+
+                if (encrypted != null) {
                     // If we get here, verification passed
                     if (attempt > 1) {
                         LogUtils.w(context, TAG, "⚠️ [$entityType] Encryption succeeded after $attempt attempts for $fieldName")
                     }
                     return encrypted
-
-                } catch (e: Exception) {
-                    lastException = e
-
-                    // Log the failure but continue retrying
-                    LogUtils.w(context, TAG, "⚠️ [$entityType] Encryption attempt $attempt failed for $fieldName: ${e.message}")
-
-                    if (attempt < MAX_RETRIES) {
-                        // Small delay before retry (maybe a transient issue)
-                        try {
-                            Thread.sleep(RETRY_DELAY_MS)
-                        } catch (ie: InterruptedException) {
-                            Thread.currentThread().interrupt()
-                            break
-                        }
-                    }
-                    attempt++
                 }
+
+                // If we get here, safeRun failed (encrypted is null)
+                lastException = RuntimeException("Encryption/Verification failed for $entityType.$fieldName on attempt $attempt")
+
+                // Log the failure but continue retrying
+                LogUtils.w(context, TAG, "⚠️ [$entityType] Encryption attempt $attempt failed for $fieldName")
+
+                if (attempt < MAX_RETRIES) {
+                    // Small delay before retry (maybe a transient issue)
+                    safeRun(
+                        tag = TAG,
+                        context = context,
+                        onError = { e ->
+                            if (e is InterruptedException) {
+                                Thread.currentThread().interrupt()
+                            }
+                        },
+                        block = {
+                            Thread.sleep(RETRY_DELAY_MS)
+                        }
+                    )
+
+                    // Se il Thread.sleep è stato interrotto, esci dal loop
+                    if (Thread.currentThread().isInterrupted) {
+                        break
+                    }
+                }
+                attempt++
             }
 
             // All retries failed
@@ -95,14 +111,8 @@ object EncryptionVerifier {
                 messageId = messageId
             )
 
-            // In DEBUG mode, throw to catch early
-            if (BuildConfig.DEBUG) {
-                throw RuntimeException(error, lastException)
-            }
-
-            // In production, return empty string as fallback?
-            // Or re-throw? This depends on your error handling strategy
-            return "" // Or throw RuntimeException(error, lastException)
+            // Not an empty text: it would be saved, and the original lost without a word
+            throw IllegalStateException(error, lastException)
         }
     }
 
@@ -133,7 +143,26 @@ object EncryptionVerifier {
                 throw RuntimeException(error)
             }
 
-            try {
+            safeRun(TAG, context, onError = { e ->
+                // Decryption threw an exception - this is a serious encryption failure
+                val error = "Encryption verification failed with exception for $entityType.$fieldName: ${e.message}"
+                LogUtils.e(TAG, "❌ $error", e)
+
+                recordEncryptionFailure(
+                    entityType = entityType,
+                    fieldName = fieldName,
+                    original = original,
+                    encrypted = encrypted,
+                    decrypted = null,
+                    error = error,
+                    exception = e,
+                    context = context,
+                    conversationId = conversationId,
+                    messageId = messageId
+                )
+
+                throw RuntimeException(error, e)
+            }) {
                 // Attempt immediate decryption
                 val decrypted = AppCryptoManager.decrypt64Value(encrypted)
 
@@ -197,32 +226,12 @@ object EncryptionVerifier {
                         LogUtils.d(TAG, "✅ Encryption verified for $entityType.$fieldName")
                     }
                 }
-
-            } catch (e: Exception) {
-                // Decryption threw an exception - this is a serious encryption failure
-                val error = "Encryption verification failed with exception for $entityType.$fieldName: ${e.message}"
-                LogUtils.e(TAG, "❌ $error", e)
-
-                recordEncryptionFailure(
-                    entityType = entityType,
-                    fieldName = fieldName,
-                    original = original,
-                    encrypted = encrypted,
-                    decrypted = null,
-                    error = error,
-                    exception = e,
-                    context = context,
-                    conversationId = conversationId,
-                    messageId = messageId
-                )
-
-                throw RuntimeException(error, e)
             }
         }
     }
 
     private fun logHexDiffs(original: String, decrypted: String, fieldName: String) {
-        try {
+        safeRun(TAG) {
             val originalBytes = original.toByteArray(Charsets.UTF_8)
             val decryptedBytes = decrypted.toByteArray(Charsets.UTF_8)
 
@@ -240,8 +249,6 @@ object EncryptionVerifier {
             if (utf8FromIso == decrypted) {
                 LogUtils.e(TAG, "  ⚠️ This appears to be an encoding issue: original interpreted as ISO-8859-1 then as UTF-8 matches decrypted")
             }
-        } catch (e: Exception) {
-            // Ignore hex logging errors
         }
     }
 

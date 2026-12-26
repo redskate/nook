@@ -4,6 +4,7 @@ import android.content.Context
 import android.security.keystore.KeyProperties
 import android.security.keystore.KeyProtection
 import solutions.semweb.nook.LogUtils
+import solutions.semweb.nook.safeRun
 import java.security.KeyStore
 import java.security.KeyStore.SecretKeyEntry
 import javax.crypto.SecretKey
@@ -13,6 +14,7 @@ object SisaKeyCache {
     private const val KEYSTORE_PROVIDER = "AndroidKeyStore"
 
     private var keyStore: KeyStore? = null
+    private var appContext: Context? = null
 
     private fun getKeyStore(): KeyStore {
         if (keyStore == null) {
@@ -25,10 +27,11 @@ object SisaKeyCache {
      * Get cached AES key - NOW INCLUDES PASSWORD
      */
     fun getCachedKey(context: Context, phoneNumber: String, dateStr: String, password: String): SecretKey? {
+        appContext = context
         val passwordHash = hashString(password)
         val keystoreAlias = generateKeystoreAlias(phoneNumber, dateStr, passwordHash)
 
-        return try {
+        return safeRun(TAG, context, defaultValue=null) {
             val keyStore = getKeyStore()
 
             if (keyStore.containsAlias(keystoreAlias)) {
@@ -47,8 +50,7 @@ object SisaKeyCache {
                 LogUtils.d(context, TAG, "❌ KeyStore cache MISS for $phoneNumber on $dateStr with password hash: ${passwordHash.take(8)}")
                 null
             }
-        } catch (e: Exception) {
-            LogUtils.e(context, TAG, "❌ Error accessing KeyStore", e)
+        } ?: run {
             keyStore = null
             null
         }
@@ -58,10 +60,11 @@ object SisaKeyCache {
      * Store a derived AES key - NOW INCLUDES PASSWORD
      */
     fun cacheKey(context: Context, phoneNumber: String, dateStr: String, password: String, key: SecretKey): Boolean {
+        appContext = context
         val passwordHash = hashString(password)
         val keystoreAlias = generateKeystoreAlias(phoneNumber, dateStr, passwordHash)
 
-        return try {
+        return safeRun(TAG, context, defaultValue = false) {
             val keyStore = getKeyStore()
 
             // Delete existing key if present
@@ -77,10 +80,8 @@ object SisaKeyCache {
                 LogUtils.d(context, TAG, "✅ Key successfully cached for $phoneNumber on $dateStr with password hash: ${passwordHash.take(8)}")
             }
             stored
-        } catch (e: Exception) {
-            LogUtils.e(context, TAG, "❌ Failed to store key", e)
-            keyStore = null
-            false
+        }.also {
+            if (!it) keyStore = null
         }
     }
 
@@ -88,7 +89,8 @@ object SisaKeyCache {
      * Clear all keys for a specific phone number (when password changes)
      */
     fun clearKeysForPhoneNumber(context: Context, phoneNumber: String) {
-        try {
+        appContext = context
+        safeRun(TAG, context) {
             val keyStore = getKeyStore()
             val phoneHash = hashString(phoneNumber)
             val aliases = keyStore.aliases()
@@ -103,8 +105,6 @@ object SisaKeyCache {
             }
 
             LogUtils.d(context, TAG, "🗑️ Cleared $deletedCount keys for phone number: $phoneNumber")
-        } catch (e: Exception) {
-            LogUtils.e(context, TAG, "❌ Error clearing keys", e)
         }
     }
 
@@ -132,21 +132,20 @@ object SisaKeyCache {
     }
 
     private fun hashString(input: String): String {
-        return try {
+        return safeRun(TAG, appContext, defaultValue = String.format("%016x", input.hashCode().toLong() and 0xFFFFFFFFFFFFFFF)) {
             val digest = java.security.MessageDigest.getInstance("SHA-256")
             val hash = digest.digest(input.toByteArray())
             hash.joinToString("") { "%02x".format(it) }.take(16)
-        } catch (e: Exception) {
-            String.format("%016x", input.hashCode().toLong() and 0xFFFFFFFFFFFFFFF)
-        }
+        } ?: String.format("%016x", input.hashCode().toLong() and 0xFFFFFFFFFFFFFFF)
     }
 
     // Keep this for backward compatibility if needed, but mark as deprecated
     @Deprecated("Use getCachedKey with password parameter instead")
     fun getCachedKey(context: Context, phoneNumber: String, dateStr: String): SecretKey? {
+        appContext = context
         LogUtils.w(context, TAG, "⚠️ Using deprecated getCachedKey without password - this may return wrong keys!")
         // Try to find any key for this phone/date (for migration)
-        return try {
+        return safeRun(TAG, context, defaultValue=null) {
             val keyStore = getKeyStore()
             val phoneHash = hashString(phoneNumber)
             val aliases = keyStore.aliases()
@@ -157,8 +156,6 @@ object SisaKeyCache {
                 val entry = keyStore.getEntry(alias, null) as? SecretKeyEntry
                 entry?.secretKey
             }
-        } catch (e: Exception) {
-            null
         }
     }
 }
