@@ -24,6 +24,7 @@ import solutions.semweb.nook.chat.ChatManager
 import solutions.semweb.nook.crypto.BaseXXXUtils
 import solutions.semweb.nook.crypto.EncryptionChecker
 import solutions.semweb.nook.crypto.EncryptionMapper
+import solutions.semweb.nook.crypto.OwnNumber
 import solutions.semweb.nook.safeRun
 import solutions.semweb.nook.safeRunSuspend
 import java.util.concurrent.ConcurrentLinkedQueue
@@ -56,6 +57,9 @@ class SMSReceiver : BroadcastReceiver() {
 
         val message = extractSmsMessage(context, intent) ?: return
 
+        // The SMS with which this phone proves its own number
+        if (safeRun(TAG, context, defaultValue = false) { OwnNumber.onSms(context, message.sender, message.body) } == true) return
+
         // Always add to queue - never drop messages
         queueSize.incrementAndGet()
         totalQueued++
@@ -83,24 +87,21 @@ class SMSReceiver : BroadcastReceiver() {
             // Get next message from queue
             val message = processingQueue.poll() ?: break
 
-            safeRunSuspend(TAG, context) {
-                // Process the message (this may be slow due to decryption)
-                processSingleMessage(context, message)
+            try {
+                safeRunSuspend(TAG, context) {
+                    // Process the message (this may be slow due to decryption)
+                    processSingleMessage(context, message)
+                    totalProcessed++
 
-                // Update statistics
-                queueSize.decrementAndGet()
-                totalProcessed++
+                    LogUtils.d(context, Constants.SMSTAG,
+                        "✅ Processed SMS from ${message.sender} (Queue remaining: ${queueSize.get() - 1}, Total processed: $totalProcessed)")
 
-                LogUtils.d(context, Constants.SMSTAG,
-                    "✅ Processed SMS from ${message.sender} (Queue remaining: ${queueSize.get()}, Total processed: $totalProcessed)")
-
-                // Small delay between messages to prevent overwhelming the system
-                // but still process quickly
-                delay(50) // 50ms between messages
-            }
-
-            // If safeRunSuspend caught an exception, still decrement queue size
-            if (processingQueue.isNotEmpty() || queueSize.get() > 0) {
+                    // Small delay between messages to prevent overwhelming the system
+                    delay(50) // 50ms between messages
+                }
+            } finally {
+                // Exactly one decrement per message taken from the queue, on success or error
+                // (before, the counter was decremented twice on the normal path and could go negative)
                 queueSize.decrementAndGet()
             }
         }
@@ -108,6 +109,11 @@ class SMSReceiver : BroadcastReceiver() {
         // Queue is empty, stop processing
         isProcessing.set(false)
         LogUtils.d(context, Constants.SMSTAG, "🔄 Queue processor stopped")
+
+        // A freshly received SMS also woke us: recover anything missed earlier (killed process, Doze)
+        safeRunSuspend(TAG, context) {
+            SmsScanner(context).catchUpAll()
+        }
     }
 
     private fun extractSmsMessage(context: Context, intent: Intent): SmsMessageData? {

@@ -60,7 +60,8 @@ class DatabaseManager private constructor(context: Context) {
     // In DatabaseManager.kt
     fun getTrustedContacts(context: Context): List<TrustedContact> {
         return safeRun(TAG, context, defaultValue = emptyList()) {
-            val entities = database.trustedContactDao().getAllSync()
+            // Also those switched off: they stay in the list, whoever needs only the active ones filters them
+            val entities = database.trustedContactDao().getAll()
             LogUtils.d(null, TAG, "✅ Got ${entities.size} trusted contacts from DB")
 
             val validContacts = mutableListOf<TrustedContact>()
@@ -92,7 +93,10 @@ class DatabaseManager private constructor(context: Context) {
     fun saveTrustedContact(contact: TrustedContact, context: Context) {
         safeRun(TAG, context) {
             val entity = TrustedContactEntity.fromDomain(contact, context)
-            database.trustedContactDao().insert(entity)
+            // Also for a contact that is switched on or off: a second insert would only fail
+            val old = database.trustedContactDao().getById(contact.contactId)
+            if (old == null) database.trustedContactDao().insert(entity)
+            else database.trustedContactDao().update(entity.copy(createdAt = old.createdAt))
             LogUtils.d(null, TAG, "✅ Saved contact: ${contact.displayName}")
         }
     }

@@ -1,5 +1,9 @@
 package solutions.semweb.nook.chat
 
+import solutions.semweb.nook.relaying.WakeSms
+import solutions.semweb.nook.relaying.ComingFiles
+import kotlinx.coroutines.sync.withLock
+import solutions.semweb.nook.relaying.SeenReceipts
 import android.Manifest
 import android.content.Context
 import android.content.Intent
@@ -8,10 +12,11 @@ import android.os.Build
 import android.provider.ContactsContract
 import com.google.gson.Gson
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.GlobalScope
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import solutions.semweb.nook.BuildConfig
 import solutions.semweb.nook.ChatConversation
@@ -27,17 +32,15 @@ import solutions.semweb.nook.crypto.BaseXXXUtils
 import solutions.semweb.nook.crypto.CryptoManager
 import solutions.semweb.nook.crypto.EncryptionChecker
 import solutions.semweb.nook.crypto.EncryptionMapper
+import solutions.semweb.nook.crypto.OwnNumber
+import solutions.semweb.nook.escort.EscortManager
 import solutions.semweb.nook.crypto.EncryptionVerifier
 import solutions.semweb.nook.data.database.ChatMessageEntity
 import solutions.semweb.nook.data.database.DatabaseActor
 import solutions.semweb.nook.data.database.DatabaseManager
-import solutions.semweb.nook.relaying.ComingFiles
 import solutions.semweb.nook.relaying.FileTransferManager
-import solutions.semweb.nook.relaying.FileTransferManagerWRAPPER
 import solutions.semweb.nook.relaying.RelayMessage
-import solutions.semweb.nook.relaying.SeenReceipts
 import solutions.semweb.nook.relaying.SignalingManager
-import solutions.semweb.nook.relaying.WakeSms
 import solutions.semweb.nook.safeRun
 import solutions.semweb.nook.safeRunSuspend
 import solutions.semweb.nook.sms.DecodedSmsSoundPlayer
@@ -47,6 +50,9 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 class ChatManager(val context: Context) {
+
+    // Lavoro in sottofondo che non deve morire con il chiamante
+    private val chatScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     companion object {
         private const val TAG = "ChatManager"
@@ -170,17 +176,35 @@ class ChatManager(val context: Context) {
         }
     }
 
+    @Volatile private var pendingBroadcast = false
+
     private fun sendChatUpdateBroadcast() {
         val now = System.currentTimeMillis()
         val timeSinceLast = now - lastBroadcastTime
 
-        if (timeSinceLast < BROADCAST_COOLDOWN) {
-            LogUtils.d(context, TAG, "⏱️ Broadcast SKIPPED - cooldown")
+        if (timeSinceLast >= BROADCAST_COOLDOWN) {
+            lastBroadcastTime = now
+            doSendChatUpdate()
             return
         }
 
-        lastBroadcastTime = now
+        // Within the cooldown: do NOT drop the update. Dropping it lost the live refresh of a
+        // message that arrived right after another one (e.g. the partner's reply a moment after
+        // our own message), so the open chat showed it only after leaving and re-entering.
+        // Instead schedule ONE trailing broadcast that coalesces the whole burst into a single
+        // refresh at the end of the cooldown - anti-storm kept, nothing lost.
+        if (pendingBroadcast) return
+        pendingBroadcast = true
+        val wait = BROADCAST_COOLDOWN - timeSinceLast
+        chatScope.launch {
+            delay(wait)
+            pendingBroadcast = false
+            lastBroadcastTime = System.currentTimeMillis()
+            doSendChatUpdate()
+        }
+    }
 
+    private fun doSendChatUpdate() {
         safeRun(context = context, tag = TAG) {
             val intent = Intent(Constants.mainpackage + ".CHAT_UPDATED")
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -410,6 +434,10 @@ class ChatManager(val context: Context) {
             return true
         }
 
+        // Somebody is accompanied: only a position is for the chat
+        val escortText = EscortManager.getInstance(context).handleIncoming(messageText0, verifiedBySisa, conversation.phoneNumber)
+        if (escortText != null && escortText.isEmpty()) return true
+
         // An SMS that announces a file: not a message either
         val wakeSentAt = WakeSms.parse(messageText0)
         if (wakeSentAt != null) {
@@ -420,7 +448,7 @@ class ChatManager(val context: Context) {
             return true
         }
 
-        if (messageText0.startsWith("#FT|") || messageText0.startsWith("#FT-CTRL|")) {
+        if (escortText == null && (messageText0.startsWith("#FT|") || messageText0.startsWith("#FT-CTRL|"))) {
             LogUtils.d(context, TAG, "📁 File transfer message intercepted")
 
             if (messageText0.startsWith("#FT-CTRL|") && messageText0.contains("|OFFER|")) {
@@ -453,94 +481,16 @@ class ChatManager(val context: Context) {
                 roomId = ""
             )
 
-            GlobalScope.launch(Dispatchers.IO) {
+            chatScope.launch {
                 fileTransferManager.processIncomingFTMessage(relayMessage)
             }
 
             return true
         }
 
+        // Vecchio signalling WebRTC (#o|/#a|/#i|): il relay lo ha sostituito. Ignora quelli che arrivano ancora.
         if (ChatActivity.isWebRtcSignal(messageText0)) {
-            LogUtils.d(context, TAG, "📡 WebRTC signal intercepted from: ${conversation.phoneNumber}")
-
-            val isOffer = messageText0.startsWith("#o|") ||
-                    messageText0.contains("\"type\":\"offer\"") ||
-                    (messageText0.startsWith("#FT|") && messageText0.contains("offer"))
-
-            var pseudoMessageId: Long = -1L
-            if (isOffer) {
-                val fileName = extractFileNameFromSignal(messageText0) ?: "file"
-                val transferId = extractTransferIdFromOffer(messageText0)
-                pseudoMessageId = addPseudoWaitingMessage(conversation, fileName, messageText0)
-
-                if (transferId != null && pseudoMessageId > 0) {
-                    val fileTransferManager = FileTransferManager.getInstance(context)
-                    fileTransferManager.setChatManager(this)
-                    fileTransferManager.registerPseudoMessageForTransfer(transferId, pseudoMessageId)
-                    LogUtils.d(context, TAG, "🔗 Registered transfer $transferId -> message $pseudoMessageId")
-                }
-            }
-
-            val webrtcManager = FileTransferManagerWRAPPER.getInstance(context)
-            runBlocking(Dispatchers.IO) {
-                safeRunSuspend(context = context, tag = TAG) {
-                    val initialized = webrtcManager.initializeIfNeeded()
-                    if (!initialized) {
-                        LogUtils.e(context, TAG, "❌ Failed to initialize WebRTC for signal")
-                        if (pseudoMessageId > 0) {
-                            updatePseudoMessageFailed(pseudoMessageId)
-                        }
-                        return@safeRunSuspend
-                    }
-                }
-            }
-
-            webrtcManager.handleSignalingMessage(
-                conversation.phoneNumber,
-                messageText0,
-                pseudoMessageId
-            )
-            return true
-        }
-
-        if (ChatActivity.isWebRtcSignal(messageText0)) {
-            LogUtils.d(context, TAG, "📡 WebRTC signal intercepted from: ${conversation.phoneNumber}")
-
-            val isOffer = messageText0.startsWith("#o|") ||
-                    messageText0.contains("\"type\":\"offer\"") ||
-                    (messageText0.startsWith("#FT|") && messageText0.contains("offer"))
-
-            var pseudoMessageId: Long = -1L
-            if (isOffer) {
-                val fileName = extractFileNameFromSignal(messageText0) ?: "file"
-                val transferId = extractTransferIdFromOffer(messageText0)
-                pseudoMessageId = addPseudoWaitingMessage(conversation, fileName, messageText0)
-
-                if (transferId != null && pseudoMessageId > 0) {
-                    registerPendingFileTransfer(transferId, pseudoMessageId)
-                    LogUtils.d(context, TAG, "🔗 Registered transfer $transferId -> message $pseudoMessageId")
-                }
-            }
-
-            val webrtcManager = FileTransferManagerWRAPPER.getInstance(context)
-            runBlocking(Dispatchers.IO) {
-                safeRunSuspend(context = context, tag = TAG) {
-                    val initialized = webrtcManager.initializeIfNeeded()
-                    if (!initialized) {
-                        LogUtils.e(context, TAG, "❌ Failed to initialize WebRTC for signal")
-                        if (pseudoMessageId > 0) {
-                            updatePseudoMessageFailed(pseudoMessageId)
-                        }
-                        return@safeRunSuspend
-                    }
-                }
-            }
-
-            webrtcManager.handleSignalingMessage(
-                conversation.phoneNumber,
-                messageText0,
-                pseudoMessageId
-            )
+            LogUtils.d(context, TAG, "Ignoring legacy WebRTC signal")
             return true
         }
 
@@ -549,7 +499,8 @@ class ChatManager(val context: Context) {
             Thread.sleep(100)
         }
 
-        var messageText = messageText0
+        // A position comes as a few numbers
+        var messageText = escortText ?: PositionText.expand(messageText0, context.getString(R.string.i_am_here))
 
         synchronized(isHandlingIncoming) {
             safeRun(context = context, tag = TAG, defaultValue = false) {
@@ -679,20 +630,6 @@ class ChatManager(val context: Context) {
             }
         }
         return false
-    }
-
-    private fun extractFileNameFromSignal(signal: String): String? {
-        val ftPattern = Regex("""#FT\|[^|]*\|[^|]*\|([^|]+)""")
-        ftPattern.find(signal)?.let {
-            return it.groupValues[1]
-        }
-
-        val jsonPattern = Regex(""""name":"([^"]+)"""")
-        jsonPattern.find(signal)?.let {
-            return it.groupValues[1]
-        }
-
-        return null
     }
 
     private fun parseReceiptRequest(messageText: String): Pair<Long, String>? {
@@ -1071,17 +1008,18 @@ class ChatManager(val context: Context) {
             Thread {
                 safeRun(context = context, tag = TAG) {
                     val shouldRequestReceipt = prefs.getRequestReceipts()
-                    val textToSend = if (shouldRequestReceipt) {
-                        "$text${EncryptionMapper.RECEIPT_REQUEST_MARKER}$realMessageId"
-                    } else {
-                        text
-                    }
+                    val hasNoEncryption = schemeToUse == EncryptionMapper.ENCRYPTION_TEXT
+                        && encoding == EncryptionMapper.ENCRYPTION_TEXT
 
-                    val encodedText = if (schemeToUse == EncryptionMapper.ENCRYPTION_TEXT
-                        && encoding == EncryptionMapper.ENCRYPTION_TEXT) {
-                        textToSend
-                    } else {
-                        if (schemeToUse.isNotEmpty() && schemeToUse != EncryptionMapper.ENCRYPTION_TEXT) {
+                    fun encoded(body: String): String {
+                        val textToSend = if (shouldRequestReceipt) {
+                            "$body${EncryptionMapper.RECEIPT_REQUEST_MARKER}$realMessageId"
+                        } else {
+                            body
+                        }
+                        return if (hasNoEncryption) {
+                            textToSend
+                        } else if (schemeToUse.isNotEmpty() && schemeToUse != EncryptionMapper.ENCRYPTION_TEXT) {
                             encEncodeMessage(context, textToSend, schemeToUse, encoding, encodingPassword, conversation.phoneNumber)
                         } else {
                             encodeOlnyMessage(context, textToSend, encoding, encodingPassword, conversation.phoneNumber)
@@ -1100,7 +1038,7 @@ class ChatManager(val context: Context) {
 
                         if (isPeerInRoom) {
                             val relaySuccess = runBlocking {
-                                signalingManager.sendRelayMessage(normalizedPhone, encodedText)
+                                signalingManager.sendRelayMessage(normalizedPhone, encoded(text))
                             }
                             if (relaySuccess) {
                                 sentViaRelay = true
@@ -1112,6 +1050,8 @@ class ChatManager(val context: Context) {
                     }
 
                     if (!sentViaRelay) {
+                        // Every SMS costs money: a position becomes very short
+                        val encodedText = encoded(PositionText.shorten(text, hasNoEncryption))
                         if (isLoopbackMode) {
                             Thread {
                                 safeRun(context = context, tag = TAG) {
@@ -1373,6 +1313,24 @@ class ChatManager(val context: Context) {
         return true
     }
 
+    /**
+     * A message from phone to phone, not for the chat: always with SiSa, through the relay or as an SMS.
+     * @return false if there is no way now
+     */
+    suspend fun sendHiddenMessage(phoneNumber: String, text: String): Boolean {
+        val conversation = getConversation(phoneNumber) ?: return false
+        if (conversation.encryptionScheme != EncryptionMapper.ENCRYPTION_SISA) return false
+        val encrypted = encEncodeMessage(context, text, EncryptionMapper.ENCRYPTION_SISA,
+            conversation.encoding, conversation.encodingPassword, conversation.phoneNumber)
+        val prefs = SharedPreferencesManager.getInstance(context)
+        val relay = SignalingManager.getInstance(context)
+        if (!prefs.pureSmsMode && relay.isPeerInRoom(conversation.phoneNumber) &&
+            relay.sendRelayMessage(conversation.phoneNumber.filter { it.isDigit() }, encrypted)) return true
+        if (!OwnNumber.hasSim(context)) return false
+        SMSSender.sendSms(context, conversation.phoneNumber, encrypted)
+        return true
+    }
+
     /** Encoded like the other receipts. See SeenReceipts. */
     fun sendSeenSms(phoneNumber: String, text: String): Boolean = safeRun(context = context, tag = TAG, defaultValue = false) {
         val conversation = getConversation(phoneNumber) ?: return@safeRun false
@@ -1574,7 +1532,7 @@ class ChatManager(val context: Context) {
                 val db = databaseManager.database.openHelper.writableDatabase
                 db.execSQL(
                     "UPDATE chat_messages SET metadata_json = ?, updated_at = ? WHERE id = ?",
-                    arrayOf(encryptedMetadataJson, System.currentTimeMillis(), messageId)
+                    arrayOf<Any?>(encryptedMetadataJson, System.currentTimeMillis(), messageId)
                 )
 
                 LogUtils.d(context, TAG, "✅ Updated message $messageId logistics to: $logistics")
@@ -1718,7 +1676,7 @@ class ChatManager(val context: Context) {
     }
 
     fun updateMessageMetadata(messageId: Long, metadata: Map<String, String>) {
-        GlobalScope.launch(Dispatchers.IO) {
+        chatScope.launch {
             safeRun(context = context, tag = TAG) {
                 databaseActor.updateMessageMetadata(messageId,metadata)
             }
@@ -1855,27 +1813,6 @@ class ChatManager(val context: Context) {
         }
     }
 
-    fun registerPendingFileTransfer(transferId: String, pseudoMessageId: Long) {
-        synchronized(transferIdToPseudoMessageMap) {
-            transferIdToPseudoMessageMap[transferId] = pseudoMessageId
-            LogUtils.d(context, TAG, "📝 Registered transfer $transferId -> message $pseudoMessageId")
-        }
-    }
-
-    fun extractTransferIdFromOffer(signal: String): String? {
-        val ftPattern = Regex("""#FT\|([^|]+)\|""")
-        ftPattern.find(signal)?.let {
-            return it.groupValues[1]
-        }
-
-        val jsonPattern = Regex(""""transferId":"([^"]+)"""")
-        jsonPattern.find(signal)?.let {
-            return it.groupValues[1]
-        }
-
-        return null
-    }
-
 
 
 
@@ -1884,14 +1821,11 @@ class ChatManager(val context: Context) {
 
 /////////////////////////////////////////////////////////////
 
-fun cleanupIndicator(message: String): String {
-    val prologEndIndex = message.indexOf("] ")
-    return if (prologEndIndex != -1) {
-        message.substring(prologEndIndex + 2)
-    } else {
-        message
-    }
-}
+// "[S@b1p] text", in the messages of older versions
+private val INDICATOR = Regex("""^\[[a-z]?@(b[123?]p?)?(:\d+)?] """)
+
+/** Only the indicator at the beginning: brackets written by the user stay */
+fun withoutIndicator(message: String): String = message.replaceFirst(INDICATOR, "")
 
 fun encIndicatorWithText(
     schemeAbbr: String?,

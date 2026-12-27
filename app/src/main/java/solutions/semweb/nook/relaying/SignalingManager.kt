@@ -1,5 +1,7 @@
 package solutions.semweb.nook.relaying
 
+import kotlinx.coroutines.sync.withLock
+import solutions.semweb.nook.data.database.DatabaseActor
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
@@ -19,17 +21,16 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.json.JSONObject
 import solutions.semweb.nook.Constants
 import solutions.semweb.nook.LogUtils
+import solutions.semweb.nook.SharedPreferencesManager
 import solutions.semweb.nook.chat.ChatManager
 import solutions.semweb.nook.crypto.EncryptionChecker
 import solutions.semweb.nook.crypto.EncryptionMapper
 import solutions.semweb.nook.crypto.EncryptionVerifier
-import solutions.semweb.nook.data.database.DatabaseActor
 import solutions.semweb.nook.data.database.DatabaseManager
 import solutions.semweb.nook.safeRun
 import solutions.semweb.nook.safeRunSuspend
@@ -71,7 +72,7 @@ class SignalingManager private constructor(private val context: Context) {
     // ========== CONNECTION ==========
 
     /** A room that the user wants: as long as it is wanted, the connection is kept or opened again */
-    private data class Target(val roomId: String, val peerPhone: String)
+    private data class Target(val roomId: String, val peerPhone: String, val myPhone: String)
 
     /*
      * The main line belongs to the chat on the screen, or to a call. Beside it there may be second lines, for files
@@ -104,7 +105,7 @@ class SignalingManager private constructor(private val context: Context) {
         fun onCallAudio(phone: String, data: ByteArray)
     }
 
-    private val MAX_CALL_QUEUE_BYTES = 12 * 1024L      // more than this is audio too late
+    private val MAX_CALL_QUEUE_PACKETS = 16L          // one or two seconds: more than this is audio too late
 
     // During a call: the relay is silent for so long, the connection is dead even if nobody has said it
     private val CALL_SILENCE = 8_000L
@@ -114,6 +115,8 @@ class SignalingManager private constructor(private val context: Context) {
     private val MEMBER_CHECK_INTERVAL = 15_000L
     private val RETRY_DELAYS = longArrayOf(1_000, 2_000, 4_000, 8_000, 15_000, 30_000, 60_000)
     private val FAILURES_BEFORE_NOTICE = 3
+    private val TAKE_TIME = 60_000L
+    private val OTHER_PHONE_PAUSE = 120_000L
     private val STABLE_CONNECTION = 30_000L
     private val PEER_WAIT = 8_000L
     private val MAX_QUEUE_BYTES = 512 * 1024L
@@ -139,13 +142,14 @@ class SignalingManager private constructor(private val context: Context) {
             chatTarget = wanted
             openWantedRooms()
             if (target != wanted) return false     // a call is using another room: this one opens afterwards
+            lines[wanted.roomId]?.takePlace()
             lines[wanted.roomId]
         } ?: return false
         return withTimeoutOrNull(timeoutMs) { line.inRoom.first { it } } ?: false
     }
 
     private fun targetFor(myPhone: String, peerPhone: String) =
-        Target(generateRoomId(myPhone, peerPhone), peerPhone.filter { it.isDigit() })
+        Target(generateRoomId(myPhone, peerPhone), peerPhone.filter { it.isDigit() }, myPhone.filter { it.isDigit() })
 
     /** Only inside connectionLock */
     private fun openWantedRooms() {
@@ -221,8 +225,12 @@ class SignalingManager private constructor(private val context: Context) {
         synchronized(connectionLock) {
             callTarget = targetFor(myPhone, peerPhone)
             openWantedRooms()
+            callTarget?.let { lines[it.roomId] }?.takePlace()
         }
     }
+
+    /** Another phone of the same user has this chat open: this one waits, until the user opens the chat here again */
+    fun isOnOtherPhone(phoneNumber: String): Boolean = lineOf(phoneNumber)?.isOnOtherPhone == true
 
     /** The room of this phone number, if it is open */
     fun roomIdOf(phoneNumber: String): String? = synchronized(connectionLock) {
@@ -232,7 +240,7 @@ class SignalingManager private constructor(private val context: Context) {
     /** False if the audio cannot leave now: it is not kept, late audio is useless */
     fun sendCallAudio(data: ByteArray): Boolean {
         val client = mainLine?.client ?: return false
-        return client.queueSize() < MAX_CALL_QUEUE_BYTES && client.sendBytes(data)
+        return client.queueSize() < data.size * MAX_CALL_QUEUE_PACKETS && client.sendBytes(data)
     }
 
     /** True if the relay does not reach this phone: then the problem is on this side, not at the partner */
@@ -249,6 +257,30 @@ class SignalingManager private constructor(private val context: Context) {
             private set
         val inRoom = MutableStateFlow(false)
         val peers = MutableStateFlow<Set<String>>(emptySet())
+
+        @Volatile
+        var isOnOtherPhone = false
+            private set
+        val deviceId: String by lazy {
+            SignalingWebSocketClient.deviceIdOnSide(RelayConfig.fromContext(context).deviceId, target.myPhone, target.peerPhone)
+        }
+
+        /** The last connection has ended because of the other phone, and not for example because of the network */
+        @Volatile
+        private var wasPushedOut = false
+        private var takeUntil = 0L
+
+        /**
+         * The user is here now: if his other phone has this chat open, it must give way. Only for a short time, a phone
+         * that finds its network again an hour later must not push the other one out. Only inside connectionLock.
+         */
+        fun takePlace() {
+            if (inRoom.value) return
+            takeUntil = System.nanoTime() / 1_000_000 + TAKE_TIME
+            retryNow.trySend(Unit)
+        }
+
+        private fun isTaking() = synchronized(connectionLock) { System.nanoTime() / 1_000_000 < takeUntil }
 
         /** Ends the pause between two attempts */
         val retryNow = Channel<Unit>(Channel.CONFLATED)
@@ -285,7 +317,7 @@ class SignalingManager private constructor(private val context: Context) {
                 notifyUi(this, "relay-unavailable")
                 return
             }
-            val token = generateHmacToken(config.deviceId, config.secretKey)
+            val token = generateHmacToken(deviceId, config.secretKey)
             watchNetwork()
 
             var failures = 0
@@ -293,6 +325,16 @@ class SignalingManager private constructor(private val context: Context) {
                 val startedAt = System.currentTimeMillis()
                 val wasInRoom = runConnection(config, token)
                 notifyUi(this, "relay-disconnected")
+
+                if (wasPushedOut) {
+                    failures = 0
+                    // The chat waits for the user. Files that wait look from time to time whether the place is free.
+                    while (!isTaking()) {
+                        val isWoken = withTimeoutOrNull(OTHER_PHONE_PAUSE) { retryNow.receive() } != null
+                        if (!isWoken && this !== mainLine) break
+                    }
+                    continue
+                }
 
                 val stable = wasInRoom && System.currentTimeMillis() - startedAt >= STABLE_CONNECTION
                 failures = if (stable) 0 else failures + 1
@@ -309,6 +351,8 @@ class SignalingManager private constructor(private val context: Context) {
         private suspend fun runConnection(config: RelayConfig, token: String): Boolean {
             val ended = CompletableDeferred<String>()
             var wasInRoom = false
+            val isTakingPlace = isTaking()
+            wasPushedOut = false
             lateinit var current: SignalingWebSocketClient
 
             // The callbacks of an old connection must not change the state of the new one
@@ -319,11 +363,16 @@ class SignalingManager private constructor(private val context: Context) {
             current = SignalingWebSocketClient(
                 serverUrl = config.serverUrl,
                 roomId = target.roomId,
-                deviceId = config.deviceId,
+                deviceId = deviceId,
                 token = token,
+                takePlace = isTakingPlace,
                 onInRoom = {
                     wasInRoom = true
-                    ifCurrent { inRoom.value = true }
+                    ifCurrent {
+                        inRoom.value = true
+                        isOnOtherPhone = false
+                        takeUntil = 0
+                    }
                     notifyUi(this, "relay-connected")
                 },
                 onPeersChanged = { others ->
@@ -337,7 +386,15 @@ class SignalingManager private constructor(private val context: Context) {
                 },
                 onCallCommand = { json -> callListener?.onCallCommand(target.peerPhone, json) },
                 onCallAudio = { data -> callListener?.onCallAudio(target.peerPhone, data) },
-                onEnded = { reason -> ended.complete(reason) }
+                onEnded = { reason ->
+                    if (reason.startsWith(SignalingWebSocketClient.OTHER_PHONE)) {
+                        isOnOtherPhone = true
+                        wasPushedOut = true
+                        // Refused although the user is here: a call is going on there. Do not insist.
+                        if (isTakingPlace) synchronized(connectionLock) { takeUntil = 0 }
+                    }
+                    ended.complete(reason)
+                }
             )
 
             val thisJob = currentCoroutineContext()
@@ -569,7 +626,7 @@ class SignalingManager private constructor(private val context: Context) {
             fill(room)
             put("timestamp", System.currentTimeMillis())
             put("roomId", room.roomId)
-            put("deviceId", RelayConfig.fromContext(context).deviceId)
+            put("deviceId", line.deviceId)
         })
     }
 

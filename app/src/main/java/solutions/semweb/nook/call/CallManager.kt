@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.text.format.DateFormat
 import androidx.core.app.NotificationCompat
+import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -71,6 +72,9 @@ class CallManager private constructor(private val context: Context) {
     private val _speaker = MutableStateFlow(false)
     val speaker: StateFlow<Boolean> = _speaker
 
+    /** Does nothing in the published NooK: only the DEBUG version can switch it on */
+    val slowNetwork = SlowNetwork()
+
     private val engine = CallEngine(
         transport = object : CallTransport {
             override fun roomId(phone: String): String? = relay.roomIdOf(phone)
@@ -78,7 +82,8 @@ class CallManager private constructor(private val context: Context) {
             override suspend fun sendCommand(phone: String, fields: Map<String, String>): Boolean =
                 relay.sendCallCommand(phone, fields)
             override fun isRelaySilent(): Boolean = relay.isRelaySilent()
-            override fun sendAudio(sealed: ByteArray): Boolean = relay.sendCallAudio(sealed)
+            override fun sendAudio(sealed: ByteArray): Boolean =
+                slowNetwork.lets(sealed.size) && relay.sendCallAudio(sealed)
         },
         password = { phone -> PasswordManager.getStoredPassword(context, phone) },
         newAudio = { PhoneAudio(context) },
@@ -128,6 +133,7 @@ class CallManager private constructor(private val context: Context) {
         mainScope.launch {
             var previous = CallState()
             engine.state.collect { now ->
+                if (now.phase == CallPhase.ENDED || now.phase == CallPhase.IDLE) slowNetwork.reset()
                 if (now.phase != previous.phase) onPhase(now, previous)
                 else if (previous.away && !now.away) onPresent(now)
                 previous = now
@@ -333,6 +339,31 @@ class CallManager private constructor(private val context: Context) {
 
     fun toggleMute() = engine.setMuted(!state.value.muted)
 
+    private var recorder: CallRecorder? = null      // only on the main thread
+
+    /** @return false if the NooK of the partner is too old to show it */
+    fun toggleRecording(): Boolean {
+        val now = state.value
+        if (recorder != null) {
+            engine.record(null)
+            keepRecording(now.phone)
+        } else if (now.phase == CallPhase.ACTIVE) {
+            if (!now.partnerShowsRecording) return false
+            recorder = CallRecorder(context).also { engine.record(it) }
+        }
+        return true
+    }
+
+    /** It becomes a voice message in the chat */
+    private fun keepRecording(phone: String) {
+        val finished = recorder ?: return
+        recorder = null
+        mainScope.launch {
+            val isKept = withContext(Dispatchers.IO) { RecordedCalls.keep(context, phone, finished) }
+            Toast.makeText(context, if (isKept) R.string.call_record_kept else R.string.call_record_failed, Toast.LENGTH_LONG).show()
+        }
+    }
+
     fun toggleSpeaker() {
         _speaker.value = !_speaker.value
         if (isInCall) sounds.setSpeaker(_speaker.value)
@@ -364,6 +395,7 @@ class CallManager private constructor(private val context: Context) {
     private fun onPhase(now: CallState, previous: CallState) {
         LogUtils.d(context, TAG, "📞 ${previous.phase} -> ${now.phase} ${now.end ?: ""}")
         if (now.phase != CallPhase.RINGING) notifications.cancel(RINGING_NOTIFICATION)
+        if (now.phase != CallPhase.ACTIVE) keepRecording(previous.phone)
         if (now.phase != CallPhase.ENDED && now.phase != CallPhase.IDLE) {
             clearJob?.cancel()
             // Ringing because of an SMS: the room of the chat on the screen stays open

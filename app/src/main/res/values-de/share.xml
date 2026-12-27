@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- "Share" of the other apps, see ShareActivity -->
+<resources>
+    <string name="share_title">Mit NooK teilen</string>
+    <string name="share_to_whom">An wen geht es?</string>
+    <string name="share_reading">Einen Moment, ich schaue nach…</string>
+    <string name="share_copying">Die Dokumente kommen verschlüsselt in den Chat…</string>
+    <string name="share_send">Senden</string>
+    <string name="share_locked">NooK ist gesperrt. Entsperre es und komm dann hierher zurück.</string>
+    <string name="share_open_nook">NooK öffnen</string>
+    <string name="share_nothing">Hier ist nichts, was NooK lesen kann.</string>
+    <string name="share_no_chats">Du hast noch keinen Chat: Lege einen in NooK an und teile dann noch einmal.</string>
+    <string name="share_only_sms">Mit „Nur SMS“ lassen sich nur Texte teilen: Fotos, Videos und Dokumente gehen über das Relay.</string>
+    <string name="share_unreadable">Nicht lesbar: %1$d</string>
+    <string name="share_failed">Bei %1$d von %2$d Dokumenten hat es nicht geklappt. Vielleicht sind sie zu groß (höchstens 50 MB) oder es fehlt Speicherplatz.</string>
+</resources>

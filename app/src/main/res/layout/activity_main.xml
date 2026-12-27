@@ -297,7 +297,7 @@
                             android:imeOptions="actionDone"/>
                     </LinearLayout>
 
-                    <!-- My telephone number (hidden - only for DEBUG (spoof threat)) -->
+                    <!-- My telephone number: typed only in DEBUG (spoof threat), otherwise shown and checked with an SMS -->
                     <LinearLayout
                         android:id="@+id/my_phone_number_container"
                         android:layout_width="match_parent"
@@ -993,6 +993,17 @@
                             android:backgroundTint="@color/intensive_green"
                             android:textColor="@android:color/white"
                             android:textAllCaps="false"/>
+
+                        <!-- Also for a new phone, where there is no chat yet whose menu could be opened -->
+                        <Button
+                            android:id="@+id/restore_chat_btn"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:text="@string/restore_open"
+                            android:backgroundTint="@color/intensive_green"
+                            android:textColor="@android:color/white"
+                            android:textAllCaps="false"
+                            android:layout_marginTop="8dp"/>
 
                         <!-- Third row: Upgrade NooK - NEW -->
                         <Button

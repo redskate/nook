@@ -11,7 +11,7 @@ import java.util.ArrayDeque
 class JitterBuffer {
 
     companion object {
-        private const val MIN_RESERVE = 6               // 120 ms
+        private const val MARGIN = 3                    // 60 ms more than one packet
         private const val MAX_RESERVE = 25              // 500 ms
         private const val TOLERANCE = 6                 // above the reserve: drop the silent frames
         private const val HURRY = 15                    // above the reserve: drop also one frame every 4
@@ -27,12 +27,20 @@ class JitterBuffer {
     }
 
     private val frames = ArrayDeque<ShortArray>()
-    private var reserve = MIN_RESERVE
+    private var smallest = VoiceMode.NORMAL.framesPerPacket + MARGIN
+    private var reserve = smallest
     private var filling = true
     private var calm = 0
     private var count = 0
 
     val size: Int @Synchronized get() = frames.size
+
+    /** With longer packets the reserve must last until the next one */
+    @Synchronized
+    fun expect(framesPerPacket: Int) {
+        smallest = framesPerPacket + MARGIN
+        reserve = maxOf(reserve, smallest)
+    }
 
     @Synchronized
     fun put(frame: ShortArray) {
@@ -65,7 +73,7 @@ class JitterBuffer {
 
         if (++calm >= CALM_FRAMES) {
             calm = 0
-            reserve = (reserve - 1).coerceAtLeast(MIN_RESERVE)
+            reserve = (reserve - 1).coerceAtLeast(smallest)
         }
         return frame
     }
