@@ -1,4 +1,4 @@
-# NooK · No One Knows
+# NooK+ · No One Knows
 
 **Strongly encrypted SMS for Android. Optional NooK relay for encrypted calls, voice messages, videos and documents.**
 
