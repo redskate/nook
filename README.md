@@ -6,7 +6,7 @@ Open source · AES-256 · Post-quantum ready · No Google services
 
 [Website](https://semweb.solutions/nook/) · [Download](https://github.com/redskate/nook/releases) · [Installation guide](https://semweb.solutions/nook/install.html) · [FAQ](https://semweb.solutions/nook/faq.html)
 
-Version 1.9.141.441 · Android 8 and later · English, Italian, German, French
+Version 1.9.142.442 · Android 8 and later · English, Italian, German, French
 
 NooK+ encrypts the SMS between you and the people you trust. SMS work without Internet. Optionally, the NooK+ relay adds everything that is too big for an SMS. It is free of charge, and it cannot read what you encrypt. No account, no advertising, no trackers.
 
