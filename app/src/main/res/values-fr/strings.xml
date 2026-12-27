@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- strings.xml (FR) - Version complète et corrigée -->
-    <string name="init_status_starting">🚀 Démarrage de NooK...</string>
+    <string name="init_status_starting">🚀 Démarrage de NooK+...</string>
     <string name="init_status_ui">🖥️ Initialisation de l\'interface utilisateur...</string>
     <string name="init_status_sha">🔒 Vérification de l\'intégrité de l\'app...</string>
     <string name="init_status_database">💾 Initialisation et test de la base de données...</string>
@@ -10,7 +10,7 @@
     <string name="init_status_notifications">🔔 Configuration des notifications...</string>
     <string name="init_status_contacts">📱 Chargement des contacts...</string>
     <string name="init_status_final">✨ Presque prêt...</string>
-    <string name="init_status_complete">✅ NooK est prêt !</string>
+    <string name="init_status_complete">✅ NooK+ est prêt !</string>
     <string name="init_status_waiting_db">⏳ Attente de la base de données... (%1d/%2d)</string>
     <!-- ===== GÉNÉRAL ===== -->
     <string name="active_switch_text">Actif</string>
@@ -24,9 +24,9 @@
     <string name="alarm_manager_available_android_12">AlarmManager disponible sur Android 12+</string>
     <string name="android_12_message">Sur Android 12+, pour assurer le bon fonctionnement du polling, vous devrez peut-être accorder la permission \"Définir des alarmes précises\" dans les paramètres de l\'application.</string>
     <string name="android_12_title">Android 12+ et AlarmManager</string>
-    <string name="app_footer">NooK - SMS</string>
-    <string name="app_name">NooK</string>
-    <string name="app_title">NooK - Secure Messenger</string>
+    <string name="app_footer">NooK+ SMS</string>
+    <string name="app_name">NooK+</string>
+    <string name="app_title">NooK+ Secure Messenger</string>
     <string name="auto_password_generated">⚠️ Mot de passe tiré des numéros de téléphone : il fonctionne, mais quiconque connaît les deux numéros peut lire les messages</string>
 
     <!-- ===== ENCODAGES ===== -->
@@ -173,8 +173,8 @@
     <string name="yes_generate">Oui, générer</string>
 
     <!-- ===== DISCLAIMER & SÉCURITÉ ===== -->
-    <string name="disclaimer_title">Bienvenue dans NooK !\nAvis Legale</string>
-    <string name="disclaimer_message">NooK Messenger protège vos SMS avec un chiffrement de bout en bout robuste (AES-256-GCM).\n\n⚠️ En poursuivant, vous déclarez avoir compris et acceptez que :\n\n• Conformité Légale : Vous êtes seul(e) responsable du respect des lois sur l\'utilisation du chiffrement dans votre juridiction.\n\n• Utilisation Légitime : Cet outil est conçu uniquement pour la confidentialité personnelle. Toute utilisation illégale est strictement interdite.\n\n• Limites Techniques : Les métadonnées standard des SMS (numéros de téléphone, horodatages) restent visibles pour votre opérateur.\n\n• Exigence du Destinataire : Le destinataire doit également utiliser NooK pour lire vos messages chiffrés.\n\n• Le Propriétaire de l\'application NooK définit les contacts de confiance, pour lesquels NooK - s\'il est en cours d\'exécution - déchiffre les SMS chiffrés (provenant d\'un autre NooK du numéro du contact de confiance).\n\n🔐 Autorisations Requises et Pourquoi :\n\n• SMS : Pour envoyer et recevoir des messages chiffrés.\n\nCONTACTS : Pour sélectionner les destinataires et utiliser leurs numéros de téléphone pour créer des conversations (chiffrées).\n\nTÉLÉPHONE (Lire l\'état du téléphone) : Pour Android jusqu\'a (excl. 16) - pour identifier votre numéro de téléphone dans le processus de chiffrement.\n\nLOCALISATION : uniquement lorsque vous appuyez sur le bouton 📍 pour envoyer votre position à votre interlocuteur.\n\nMÉDIA : Si vous effectuez une sauvegarde ou une restauration d\'une conversation, NooK doit pouvoir lire et écrire des fichiers sur votre appareil.\n\nNooK est open-source et ne collecte/ne partage pas de données.\n\nSOYEZ TOUJOURS ATTENTIF À :\n\na) Le clavier que vous utilisez (certains claviers partagent les données !)\nb) Les captures d\'écran prises à votre insu par d\'autres APPLICATIONS (activez la protection dans NooK),\nc) Soyez vigilant avec le Presse-papiers, qui partage le texte avec les applications qui en ont l\'autorisation !\n\n🚨 AVIS DE SÉCURITÉ ET DE RESPONSABILITÉ :\n\nL\'application a été testée pendant des mois sur des appareils Samsung et Google Pixel.\n\nCEPENDANT, UTILISEZ CETTE APPLICATION À VOS PROPRES RISQUES.\n\nL\'application, comme tout logiciel actif, peut contribuer à une utilisation accrue du processeur, une consommation de la batterie et une surchauffe conséquente de l\'appareil, surtout lorsqu\'elle est utilisée en combinaison avec d\'autres applications ou dans des conditions environnementales extrêmes (par exemple, à la lumière directe du soleil).\n\nEN AUCUN CAS LE DÉVELOPPEUR OU LES CONTRIBUTEURS DE NOOK NE PEUVENT ÊTRE TENUS RESPONSABLES des dommages directs ou indirects causés à votre appareil, y compris, à titre d\'exemple : surchauffe anormale, dommages à la batterie, perte de données, dysfonctionnements, explosions de batterie, incendies ou blessures corporelles résultant de l\'utilisation de cette application.\n\nIl est de votre responsabilité exclusive :\n1. De surveiller l\'état de votre téléphone ou tablette pendant l\'utilisation.\n2. D\'utiliser uniquement des batteries et chargeurs d\'origine ou certifiés.\n3. D\'arrêter immédiatement l\'utilisation et d\'éteindre l\'appareil en cas de surchauffe.\n4. De garantir une ventilation adéquate de l\'appareil.\n5. D\'utiliser l\'application conformément aux directives du fabricant de l\'appareil.</string>
+    <string name="disclaimer_title">Bienvenue dans NooK+ !\nAvis Legale</string>
+    <string name="disclaimer_message">NooK+ Messenger protège vos SMS avec un chiffrement de bout en bout robuste (AES-256-GCM).\n\n⚠️ En poursuivant, vous déclarez avoir compris et acceptez que :\n\n• Conformité Légale : Vous êtes seul(e) responsable du respect des lois sur l\'utilisation du chiffrement dans votre juridiction.\n\n• Utilisation Légitime : Cet outil est conçu uniquement pour la confidentialité personnelle. Toute utilisation illégale est strictement interdite.\n\n• Limites Techniques : Les métadonnées standard des SMS (numéros de téléphone, horodatages) restent visibles pour votre opérateur.\n\n• Exigence du Destinataire : Le destinataire doit également utiliser NooK pour lire vos messages chiffrés.\n\n• Le Propriétaire de l\'application NooK définit les contacts de confiance, pour lesquels NooK - s\'il est en cours d\'exécution - déchiffre les SMS chiffrés (provenant d\'un autre NooK du numéro du contact de confiance).\n\n🔐 Autorisations Requises et Pourquoi :\n\n• SMS : Pour envoyer et recevoir des messages chiffrés.\n\nCONTACTS : Pour sélectionner les destinataires et utiliser leurs numéros de téléphone pour créer des conversations (chiffrées).\n\nTÉLÉPHONE (Lire l\'état du téléphone) : Pour Android jusqu\'a (excl. 16) - pour identifier votre numéro de téléphone dans le processus de chiffrement.\n\nLOCALISATION : uniquement lorsque vous appuyez sur le bouton 📍 pour envoyer votre position à votre interlocuteur.\n\nMÉDIA : Si vous effectuez une sauvegarde ou une restauration d\'une conversation, NooK doit pouvoir lire et écrire des fichiers sur votre appareil.\n\nNooK est open-source et ne collecte/ne partage pas de données.\n\nSOYEZ TOUJOURS ATTENTIF À :\n\na) Le clavier que vous utilisez (certains claviers partagent les données !)\nb) Les captures d\'écran prises à votre insu par d\'autres APPLICATIONS (activez la protection dans NooK),\nc) Soyez vigilant avec le Presse-papiers, qui partage le texte avec les applications qui en ont l\'autorisation !\n\n🚨 AVIS DE SÉCURITÉ ET DE RESPONSABILITÉ :\n\nL\'application a été testée pendant des mois sur des appareils Samsung et Google Pixel.\n\nCEPENDANT, UTILISEZ CETTE APPLICATION À VOS PROPRES RISQUES.\n\nL\'application, comme tout logiciel actif, peut contribuer à une utilisation accrue du processeur, une consommation de la batterie et une surchauffe conséquente de l\'appareil, surtout lorsqu\'elle est utilisée en combinaison avec d\'autres applications ou dans des conditions environnementales extrêmes (par exemple, à la lumière directe du soleil).\n\nEN AUCUN CAS LE DÉVELOPPEUR OU LES CONTRIBUTEURS DE NOOK NE PEUVENT ÊTRE TENUS RESPONSABLES des dommages directs ou indirects causés à votre appareil, y compris, à titre d\'exemple : surchauffe anormale, dommages à la batterie, perte de données, dysfonctionnements, explosions de batterie, incendies ou blessures corporelles résultant de l\'utilisation de cette application.\n\nIl est de votre responsabilité exclusive :\n1. De surveiller l\'état de votre téléphone ou tablette pendant l\'utilisation.\n2. D\'utiliser uniquement des batteries et chargeurs d\'origine ou certifiés.\n3. D\'arrêter immédiatement l\'utilisation et d\'éteindre l\'appareil en cas de surchauffe.\n4. De garantir une ventilation adéquate de l\'appareil.\n5. D\'utiliser l\'application conformément aux directives du fabricant de l\'appareil.</string>
     <string name="disclaimer_agree">J\'ACCEPTE ET CONTINUE</string>
     <string name="disclaimer_exit">ANNULER ET QUITTER</string>
     <string name="allow_screenshots_title">Autoriser les captures d\'écran</string>
@@ -233,7 +233,7 @@
     <string name="keyboards_managed">Claviers gérés : %d</string>
     <string name="edit">Modifier</string>
     <string name="back">Retour</string>
-    <string name="manage_keyboards">NooK - Gestion claviers</string>
+    <string name="manage_keyboards">NooK+ Gestion claviers</string>
     <string name="clear_all">Tout effacer</string>
     <string name="reset_defaults">Par défaut</string>
     <string name="empty_password_error">Mot de passe vide invalide pour SiSa</string>
@@ -262,7 +262,7 @@
     <string name="content_description_notification_sound">Icône son de notification</string>
     <string name="vibration_title">Vibration</string>
     <string name="sound_selection_dialog_title">Sélectionner le son de notification</string>
-    <string name="notification_channel_name">Notifications NooK</string>
+    <string name="notification_channel_name">Notifications NooK+</string>
     <string name="notification_channel_description">Notifications pour messages SMS et Y</string>
     <string name="root_detected_title">⚠️ Alerte de sécurité : accès root détecté</string>
 
@@ -276,7 +276,7 @@
     <string name="toast_vibration_disabled">Vibration désactivée</string>
     <string name="toast_cannot_open_browser">Impossible d\'ouvrir le navigateur</string>
     <string name="alert_notification_permission_title">Autorisation de notification</string>
-    <string name="alert_notification_permission_message">Pour recevoir des messages en temps réel, NooK a besoin de l\'autorisation d\'afficher les notifications.</string>
+    <string name="alert_notification_permission_message">Pour recevoir des messages en temps réel, NooK+ a besoin de l\'autorisation d\'afficher les notifications.</string>
     <string name="alert_required_permissions_title">Autorisations requises</string>
     <string name="alert_grant">Accorder</string>
     <string name="alert_later">Plus tard</string>
@@ -299,7 +299,7 @@
 
     <!-- ===== EXPORTATION CHAT ===== -->
     <string name="export_failed">❌ Erreur lors de l\'exportation du chat</string>
-    <string name="export_encrypted_chat">📤 Exporter et protéger le chat</string>
+    <string name="export_encrypted_chat">📤 Sauvegarder la discussion</string>
     <string name="export_no_messages">📭 Aucun message à exporter</string>
     <string name="chatesport_errorfolder">❌ Erreur : impossible de créer le dossier temporaire</string>
     <string name="chatexport_nofilescreated">❌ Erreur : impossible de créer les fichiers</string>
@@ -308,7 +308,7 @@
     <string name="chatesport_password_crypt">🔑 Saisissez un mot de passe d\'au moins 16 caractères pour chiffrer l\'exportation, ou laissez vide pour exporter en clair.</string>
     <string name="appowner">📛 Propriétaire</string>
     <string name="app_owner_hint">ex. PEPPA PIG</string>
-    <string name="chatexport_html_title">📄 Chat exporté - NooK</string>
+    <string name="chatexport_html_title">📄 Chat exporté - NooK+</string>
     <string name="disclaimer_further_permits">🔐 NooK nécessite également les autorisations suivantes :\n\n• Contacts (pour définir les contacts de confiance)\n• SMS (recevoir/lire/envoyer)</string>
     <string name="export_pwhint_16chars">🔒 Mot de passe (min. 16 caractères)</string>
     <string name="export_pwgeb_16chars">🔑 GÉNÉRER UN MOT DE PASSE</string>
@@ -318,7 +318,7 @@
     <string name="sort_order_off">Ordre : dernier message en haut</string>
 
     <!-- ===== IMPORTATION CHAT ===== -->
-    <string name="import_encrypted_chat">📥 Importer un chat</string>
+    <string name="import_encrypted_chat">📥 Restaurer une discussion</string>
     <string name="rescan_sms_for_this_chat">🔍 Analyser les SMS récents pour ce chat</string>
     <string name="error_renaming_chat">❌ Erreur lors du renommage du chat</string>
     <string name="import_explanation">ℹ️ Important : Pour relire/décoder correctement les SMS chiffrés manquants dans la conversation, il est impératif que les paramètres de chiffrement et d\'encodage de NooK n\'aient pas été modifiés.</string>
@@ -716,7 +716,7 @@
 
     <!-- Calls -->
     <string name="call_start">Appeler (relais)</string>
-    <string name="call_connecting">Connexion…</string>
+    <string name="call_connecting">Appel…</string>
     <string name="call_calling">Ça sonne…</string>
     <string name="call_incoming">Appel NooK entrant</string>
     <string name="call_ongoing">Appel NooK en cours</string>
@@ -837,7 +837,7 @@
     <string name="password_generator_qr">Clé aléatoire avec code QR (la plus sûre)</string>
     <string name="qr_key_button">Échanger la clé par code QR</string>
     <string name="qr_key_choose">Échange d\'une nouvelle clé partagée</string>
-    <string name="qr_key_choose_info">\nPour un chiffrement sûr, il faut la même clé sur les deux téléphones.</string>
+    <string name="qr_key_choose_info">\nPour un chiffrement sûr, il faut la même clé sur les deux téléphones. Le code QR contient tout : mot de passe d\'encodage et mot de passe SiSa.</string>
     <string name="qr_key_choose_save">Après le scan, enregistrez la clé sur les deux téléphones !</string>
     <string name="qr_key_show">🔑 Créer la clé et afficher le code</string>
     <string name="qr_key_scan">📷 Scanner le code de l\'autre téléphone</string>
@@ -848,6 +848,12 @@
     <string name="qr_key_number_title">Ce numéro doit être identique sur les deux téléphones. Enregistrez ensuite la clé sur les deux !</string>
     <string name="qr_key_confirm">Il est identique : enregistrer la clé</string>
     <string name="qr_key_wrong_code">Ce code QR n\'est pas une clé NooK</string>
+    <string name="close_panel">Fermer</string>
+    <string name="qr_key_current">🔁 Afficher la clé actuelle ou cloner les données de la discussion</string>
+    <string name="qr_key_current_info">La clé ne change pas. Pour un partenaire qui l\'a perdue, ou pour cloner les données de la discussion sur ton téléphone de secours (les messages ne sont pas clonés).</string>
+    <string name="qr_key_current_explanation">Pour un téléphone de %1$s, même un deuxième sans SIM.\n\nLà-bas : discussion avec toi → ⚙️ Définir chiffrement/enveloppe → cadenas avec le code QR → Scanner le code de l\'autre téléphone. Si NooK vient d\'être installé : paramètres de NooK → Vérifier le numéro.\n\nN\'envoie ce code à personne : qui le voit peut lire la discussion.</string>
+    <string name="qr_key_current_number_title">Ce numéro doit être identique sur les deux téléphones. Enregistre ensuite la clé sur l\'autre.</string>
+    <string name="qr_key_current_done">Terminé</string>
     <string name="key_advice_title">Comment échanger la clé</string>
     <string name="key_advice_text">La discussion n\'est protégée que si vous avez tous les deux la même clé. La façon de l\'échanger compte aussi.\n\n1) Vous êtes ensemble : utilisez le code QR\nTouche le cadenas avec le code QR. C\'est le moyen le plus sûr et cela prend quelques secondes.\n\n2) Vous êtes loin : téléphone ou appel vidéo\nCrée 8 mots avec ↻ et dicte-les. Reconnaître la voix de l\'autre te dit aussi à qui tu parles.\n\n3) Si vous ne pouvez pas vous parler : e-mail ou une autre application\nUn mot de passe aléatoire d\'au moins 32 caractères convient aussi. N\'écris pas à quoi il sert et ne mentionne pas NooK. Effacez ensuite le message, des deux côtés.\n\nJamais par NooK ou SMS : c\'est justement le chemin que vous voulez protéger.\n\nTu as reçu une clé que tu n\'attendais pas ? Ne l\'utilise pas : demande d\'abord à l\'autre, de vive voix, s\'il l\'a vraiment envoyée.</string>
     <string name="receipt_sound_title">Son des accusés</string>
@@ -900,4 +906,172 @@
         <item quantity="one">🔁 Rappeler automatiquement dans %d minute</item>
         <item quantity="other">🔁 Rappeler automatiquement dans %d minutes</item>
     </plurals>
+    <string name="logistics_own_number">Ton numéro manque : touche ici pour utiliser le relais</string>
+    <string name="own_number_open">Vérifier le numéro</string>
+    <string name="own_number_info">Certaines SIM ne donnent pas leur numéro à Android. NooK en a besoin pour le relais et pour les appels.\n\nÉcris-le avec l\'indicatif du pays : NooK t\'envoie un SMS à toi-même. S\'il revient ici, le numéro est à toi. Cela coûte un SMS.</string>
+    <string name="own_number_hint">+33 6 12 34 56 78</string>
+    <string name="own_number_check">Vérifier par SMS</string>
+    <string name="own_number_sms">NooK : contrôle du numéro. Code %1$s. Si tu ne l\'attendais pas, ignore ce SMS.</string>
+    <string name="own_number_waiting">SMS en route. Attends ici…</string>
+    <string name="own_number_verified">Numéro confirmé : %1$s</string>
+    <string name="own_number_other_sender">Le SMS est revenu, mais d\'un autre numéro : %1$s. Si c\'est le tien, écris celui-là.</string>
+    <string name="own_number_timeout">Le SMS n\'est pas revenu. Vérifie le numéro et l\'indicatif, puis réessaie.</string>
+    <string name="own_number_incomplete">Écris le numéro complet, avec l\'indicatif du pays (par exemple +33)</string>
+    <string name="own_number_unknown">Android ne le connaît pas. Sans numéro, seuls les SMS fonctionnent.</string>
+    <string name="own_number_no_sim">Ce téléphone n\'a pas de SIM. Il peut servir de deuxième téléphone et utiliser ton numéro.\n\nIl faut un code de ton téléphone principal ou de celui de ton partenaire. Là-bas : discussion → ⚙️ Définir chiffrement/enveloppe → cadenas avec le code QR → Afficher la clé actuelle ou cloner les données de la discussion. Scanne-le ensuite ici.</string>
+    <string name="own_number_spare">%1$s (deuxième téléphone)</string>
+    <string name="own_number_forget">Retirer ce numéro</string>
+    <string name="qr_current_partner">📱 Pour un téléphone de %1$s</string>
+    <string name="qr_current_spare">📱 Pour un autre téléphone à moi</string>
+    <string name="qr_current_spare_info">Si ce téléphone n\'a pas de SIM, il prend aussi le numéro : NooK y fonctionne avec le relais. Les messages ne sont pas clonés.</string>
+    <string name="qr_key_spare_explanation">Pour un autre téléphone à toi, sans SIM.\n\nLà-bas : paramètres de NooK → Vérifier le numéro → Scanner le code de l\'autre téléphone. La discussion avec %1$s est préparée automatiquement.\n\nNe montre ce code à personne : qui le voit peut lire la discussion et se faire passer pour toi.</string>
+    <string name="spare_title">Deuxième téléphone</string>
+    <string name="spare_question">Ceci devient un deuxième téléphone du titulaire du numéro %1$s, pour la discussion avec %2$s. Si elle n\'existe pas, NooK la crée.\n\nSans SIM, seul le relais fonctionne, quand les deux ont la discussion ouverte. Si tu ouvres la discussion aussi sur l\'autre téléphone, c\'est le dernier ouvert qui gagne.</string>
+    <string name="spare_use">Utiliser et ouvrir la discussion</string>
+    <string name="spare_has_sim">Ce téléphone a une SIM avec son propre numéro : il prend donc seulement la clé. Ton partenaire doit utiliser la même clé dans la discussion avec le numéro de cette SIM.</string>
+    <string name="spare_only_key">Enregistrer la clé</string>
+    <string name="spare_other_chat">Ce code est pour la discussion avec %1$s. Ouvre cette discussion et scanne-le de nouveau.</string>
+    <string name="qr_key_current_none">Cette discussion n\'a pas encore de clé SiSa enregistrée avec son mot de passe d\'encodage.\n\nSi c\'est le téléphone de secours, utilise « Scanner le code de l\'autre téléphone » : le code s\'affiche sur le téléphone principal.</string>
+    <string name="spare_key_without_number">La clé est enregistrée, mais ce code ne contient pas de numéro de téléphone, et il n\'y a pas de SIM ici.\n\nSur l\'autre téléphone, choisis « Afficher la clé actuelle ou cloner les données de la discussion » et scanne ce code-là.</string>
+    <string name="spare_partner_code">Ce code contient une nouvelle clé, mais pas de numéro de téléphone. Rien n\'a été enregistré.\n\nSur l\'autre téléphone, choisis « Afficher la clé actuelle ou cloner les données de la discussion » et scanne ce code-là.</string>
+    <string name="spare_failed">Impossible de créer la discussion. Rien n\'a été modifié.</string>
+    <string name="qr_current_title">Pour quel téléphone est le code ?</string>
+    <string name="no_sim_no_sms">Sans SIM, on écrit seulement avec le relais : %1$s doit avoir la discussion ouverte. Le texte reste ici.</string>
+    <string name="logistics_other_phone">Cette discussion est ouverte sur ton autre téléphone. Touche ici pour l\'utiliser sur celui-ci</string>
+    <string name="backup_title">Sauvegarde de la discussion</string>
+    <string name="backup_info">%1$d messages et les deux mots de passe de la discussion : encodage et SiSa.\n\nChoisis un mot de passe pour la sauvegarde. Qui le connaît peut lire la discussion, même à l\'avenir.</string>
+    <string name="backup_password_again">Répète le mot de passe</string>
+    <string name="backup_generate">Créer un mot de passe avec des mots</string>
+    <string name="backup_write_down">Écris ces mots sur papier : sans mot de passe, la sauvegarde ne s\'ouvre plus.</string>
+    <string name="backup_working">Sauvegarde en cours…</string>
+    <string name="backup_not_equal">Les deux mots de passe sont différents</string>
+    <string name="backup_no_password">Sans mot de passe pour la sauvegarde :\n\n• quiconque a le fichier peut tout lire\n• les deux mots de passe de la discussion (encodage et SiSa) ne sont pas enregistrés\n\nContinuer ?</string>
+    <string name="backup_no_password_yes">Oui, sans mot de passe</string>
+    <string name="backup_save">💾 Enregistrer…</string>
+    <string name="backup_share">📤 Partager…</string>
+    <string name="backup_saved">Sauvegarde enregistrée et relue jusqu\'au bout : elle est bonne.\n\n🔑 Elle contient aussi les deux mots de passe de la discussion : encodage et SiSa.\n\nGarde le mot de passe de la sauvegarde : sans lui, elle ne s\'ouvre plus.</string>
+    <string name="backup_not_readable">Ce fichier n\'est pas une sauvegarde de NooK, ou il est endommagé.</string>
+    <string name="restore_open">📥 Restaurer une discussion depuis une sauvegarde</string>
+    <string name="restore_title">Restaurer une discussion</string>
+    <string name="restore_info">Messages, documents et les deux mots de passe de la discussion (encodage et SiSa) reviennent à leur place. Ce qui y est déjà n\'est pas doublé.</string>
+    <string name="restore_info_open">Cette sauvegarde est sans mot de passe, donc elle ne contient pas les deux mots de passe de la discussion (encodage et SiSa). Messages et documents reviennent à leur place. Ce qui y est déjà n\'est pas doublé.</string>
+    <string name="restore_password">Mot de passe de la sauvegarde</string>
+    <string name="restore_go">Restaurer</string>
+    <string name="restore_wrong_password">Mot de passe incorrect, ou fichier endommagé.</string>
+    <string name="restore_done">Discussion avec %1$s : %2$d messages restaurés.</string>
+    <string name="restore_already_there">%1$d y étaient déjà.</string>
+    <string name="restore_failed_some">%1$d n\'ont pas été enregistrés. Réessaie : ceux déjà revenus ne sont pas doublés.</string>
+    <string name="restore_new_chat">La discussion a été recréée et le contact est actif, mais les deux mots de passe de la discussion (encodage et SiSa) ne sont pas dans la sauvegarde. Règle-les dans ⚙️ Définir chiffrement/enveloppe, ou reçois-les de ton partenaire avec le code QR.</string>
+    <string name="backup_files">Avec les documents : %1$d photos, messages vocaux, vidéos et autres fichiers (%2$s)</string>
+    <string name="backup_progress">%1$s sur %2$s</string>
+    <string name="backup_saved_open">Sauvegarde enregistrée et relue jusqu\'au bout : elle est bonne.\n\nTu l\'as faite sans mot de passe, donc elle ne contient pas les deux mots de passe de la discussion (encodage et SiSa). Si tu les veux, refais la sauvegarde avec un mot de passe.</string>
+    <string name="backup_damaged_files">%1$d documents étaient illisibles et n\'y sont pas.</string>
+    <string name="restore_files">%1$d documents restaurés.</string>
+    <string name="restore_failed_files">%1$d documents ne sont pas revenus. Tu peux recommencer : rien n\'est doublé.</string>
+    <string name="restore_no_space">Pas assez de place sur le téléphone : il manque %1$s. Rien n\'a été modifié.</string>
+    <string name="restore_key_ok">🔑 Les deux mots de passe de la discussion sont revenus aussi, encodage et SiSa : vous pouvez vous écrire tout de suite.</string>
+    <string name="restore_key_other">🔑 Cette discussion a déjà d\'autres mots de passe : ils n\'ont pas été touchés.</string>
+    <string name="backup_info_no_key">%1$d messages.\n\n⚠️ Cette discussion n\'a pas ses deux mots de passe (encodage et SiSa) : ils ne peuvent donc pas entrer dans la sauvegarde. Règle-les d\'abord dans ⚙️ Définir chiffrement/enveloppe.\n\nChoisis un mot de passe pour la sauvegarde.</string>
+    <string name="backup_saved_no_key">Sauvegarde enregistrée et relue jusqu\'au bout : elle est bonne.\n\n⚠️ Elle ne contient pas les deux mots de passe de la discussion (encodage et SiSa), car la discussion n\'a pas les deux.\n\nGarde le mot de passe de la sauvegarde : sans lui, elle ne s\'ouvre plus.</string>
+    <string name="backup_loading">Un instant…</string>
+    <string name="restore_working">Restauration en cours… prends un thé ou un café ☕</string>
+    <string name="backup_only_messages">Seulement les messages</string>
+    <string name="backup_show_password">Afficher ou masquer le mot de passe</string>
+
+    <!-- Choosing several messages -->
+    <string name="selection_start">Sélectionner des messages</string>
+    <string name="selection_end">Terminer la sélection</string>
+    <string name="selection_count">Choisis : %1$d</string>
+    <string name="selection_touch">Touche les messages</string>
+    <string name="selection_all">Tous</string>
+    <string name="selection_none">Aucun</string>
+    <string name="selection_repeat">🔁 Répéter</string>
+    <string name="selection_delete">🗑 Supprimer</string>
+    <string name="selection_delete_question">Supprimer les messages choisis (%1$d) ?</string>
+    <string name="selection_delete_text">Ils disparaissent seulement de ce téléphone et ne peuvent pas être récupérés.</string>
+    <string name="selection_delete_files">Leurs photos, enregistrements et documents disparaissent aussi (%1$d).</string>
+    <string name="selection_delete_failed">Messages non supprimés : %1$d</string>
+    <string name="selection_repeat_question">Répéter les messages choisis (%1$d) ?</string>
+    <string name="selection_repeat_text">Ils repartent vers %1$s, l\'un après l\'autre, du plus ancien au plus récent.</string>
+    <string name="selection_repeat_sms">%1$s n\'est pas dans le relais maintenant : les textes partent par SMS, au prix de ton opérateur.</string>
+    <string name="selection_repeat_files">Photos, enregistrements et documents passent seulement par le relais : ils attendent dans la discussion que %1$s arrive.</string>
+    <string name="selection_repeat_received">Parmi eux, il y a des messages reçus (%1$d) : %2$s les reçoit comme si tu les avais écrits.</string>
+    <string name="selection_repeat_plain">Attention : cette discussion n\'est pas chiffrée, les textes peuvent être lus en chemin.</string>
+    <string name="selection_repeat_skipped">Impossible à répéter : %1$d. Ce sont des appels, des messages illisibles, des documents qui attendent encore de partir ou dont NooK n\'a pas de copie.</string>
+    <string name="selection_repeat_only_sms">Avec « Seul SMS », photos, enregistrements et documents ne partent pas.</string>
+    <string name="selection_repeat_nothing">Il n\'y a rien à répéter</string>
+    <string name="selection_repeat_failed">Messages non répétés : %1$d</string>
+
+    <!-- "Accompany me" -->
+    <string name="position_now">📍 Envoyer où je suis maintenant</string>
+    <string name="position_now_info">%1$s reçoit ta position une seule fois.</string>
+    <string name="escort_button">🧭 Accompagne-moi</string>
+    <string name="escort_title">Accompagne-moi</string>
+    <string name="escort_info_short">Pendant un certain temps, %1$s peut demander où tu es, et ton téléphone répond tout seul. Si tu n\'arrives pas à l\'heure, %1$s est prévenu.</string>
+    <string name="escort_info">Pendant le temps que tu choisis, %1$s peut demander « Où es-tu ? » et ton téléphone répond tout seul. Tu vois chaque question et tu peux tout arrêter quand tu veux.\n\nQuand tu arrives, touche « Je suis arrivé ». Si le temps passe et que tu ne le fais pas, le téléphone sonne et te demande si tout va bien. Après 5 minutes sans réponse, il envoie ta position à %1$s.</string>
+    <string name="escort_how_long">Dans combien de temps arrives-tu, au plus tard ?</string>
+    <string name="escort_begin">🧭 Partir</string>
+    <string name="escort_limits">Par le relais, c\'est gratuit. Sinon chaque avis, question et réponse est un SMS.\n\nNooK ne remplace pas le 112 : sans réseau ou téléphone éteint, ta position ne peut pas partir.</string>
+    <string name="escort_arrived">✅ Je suis arrivé</string>
+    <string name="escort_more">Plus…</string>
+    <string name="escort_more_time">+30 minutes</string>
+    <string name="escort_stop">⏹ Arrêter</string>
+    <string name="escort_where">📍 Où es-tu ?</string>
+    <string name="escort_bar_mine">%1$s peut demander où tu es jusqu\'à %2$s</string>
+    <string name="escort_bar_known">✓ Le téléphone de %1$s le sait</string>
+    <string name="escort_bar_not_known">Le téléphone de %1$s n\'a pas encore confirmé</string>
+    <string name="escort_bar_his">Tu accompagnes %1$s jusqu\'à %2$s</string>
+    <string name="escort_bar_waiting">Question de %1$s : j\'attends la position…</string>
+    <string name="escort_bar_answered">Dernière réponse à %1$s</string>
+    <string name="escort_too_early">Tu viens de demander : attends une minute</string>
+    <string name="escort_no_way">Impossible d\'envoyer : il n\'y a pas de SIM ici et le partenaire n\'est pas dans le relais</string>
+    <string name="escort_needs_sisa">Pour être accompagné, toi et %1$s devez utiliser un mot de passe SiSa dans cette discussion : ainsi personne d\'autre ne peut demander où tu es.</string>
+    <string name="escort_needs_sim">Pour être accompagné, il faut une SIM dans ce téléphone : ainsi ta position peut partir même quand la discussion est fermée.</string>
+    <string name="escort_channel_news">Accompagne-moi : nouvelles</string>
+    <string name="escort_channel_alarm">Accompagne-moi : alarme</string>
+    <string name="escort_all_right">Tout va bien ?</string>
+    <string name="escort_all_right_text">Le temps est écoulé. Touche « Je suis arrivé », sinon %1$s recevra bientôt ta position.</string>
+    <string name="escort_missing_title">⚠️ Aucune nouvelle de %1$s</string>
+    <string name="escort_position_at">📍 Position de %1$s</string>
+    <string name="escort_not_found">📍 Position non trouvée à %1$s</string>
+    <string name="escort_why_battery">🔋 Le téléphone de %1$s est presque déchargé.</string>
+    <string name="escort_why_silent">⚠️ %1$s n\'est pas à l\'heure et ne répond pas à son téléphone.</string>
+    <string name="escort_note_i_begin">%1$s peut demander où tu es jusqu\'à %2$s</string>
+    <string name="escort_note_i_move_end">Plus de temps : jusqu\'à %1$s</string>
+    <string name="escort_note_sent">%1$s a demandé où tu es : position envoyée</string>
+    <string name="escort_note_not_sent">%1$s n\'a pas reçu ta position : il n\'y a aucun moyen de l\'envoyer</string>
+    <string name="escort_note_i_am_silent">Tu n\'as pas répondu : %1$s a reçu ta position</string>
+    <string name="escort_note_battery">Batterie presque vide : %1$s a reçu ta position</string>
+    <string name="escort_note_i_arrived">Tu es arrivé : %1$s est prévenu et ne peut plus demander où tu es</string>
+    <string name="escort_note_i_stop">Arrêté : %1$s ne peut plus demander où tu es</string>
+    <string name="escort_note_forgotten">Terminé tout seul après 12 heures : %1$s ne peut plus demander où tu es</string>
+    <string name="escort_note_he_begins">Tu accompagnes %1$s jusqu\'à %2$s : tu peux demander « Où es-tu ? » quand tu veux</string>
+    <string name="escort_note_he_moves_end">%1$s a besoin de plus de temps : jusqu\'à %2$s</string>
+    <string name="escort_note_he_arrived">Arrivée confirmée par %1$s</string>
+    <string name="escort_note_he_stops">%1$s ne veut plus être accompagné</string>
+    <string name="escort_note_missing">%1$s devait arriver avant %2$s et n\'a pas donné de nouvelles. Demande où il est, ou appelle.</string>
+    <string name="escort_begun">C\'est parti : %1$s peut demander où tu es jusqu\'à %2$s.\n\nTu le vois dans la bande verte en haut de la discussion. Quand tu arrives, touche « Je suis arrivé ».</string>
+    <string name="escort_hours">Heures</string>
+    <string name="escort_minutes">Minutes</string>
+    <string name="escort_until">Jusqu\'à %1$s</string>
+    <string name="escort_late">⏰ J\'arrive plus tard…</string>
+    <string name="escort_late_how_long">Combien de retard ?</string>
+    <string name="escort_late_ok">⏰ Ajouter</string>
+
+    <!-- Calls with a weak network -->
+    <string name="call_voice_reduced">Voix réduite pour mieux passer, toujours chiffrée</string>
+    <string name="call_quality_saving">Réseau faible, mais la voix réduite passe bien. Toujours chiffrée.</string>
+    <string name="call_voice_message">🎤 Raccrocher et envoyer un message vocal</string>
+
+    <!-- Recorded calls -->
+    <string name="call_record">Enregistrer</string>
+    <string name="call_recording">● Enregistrement en cours</string>
+    <string name="call_recording_partner">...</string>
+    <string name="call_recording_both">● Vous enregistrez tous les deux l\'appel</string>
+    <string name="call_recorded">🔴 Appel enregistré, %1$s. Seulement sur ce téléphone.</string>
+    <string name="call_record_kept">L\'enregistrement est dans la discussion</string>
+    <string name="call_record_failed">L\'enregistrement n\'a pas marché</string>
+    <string name="call_record_old_partner">Le NooK de ton partenaire est trop ancien : mettez-le à jour pour enregistrer</string>
+    <string name="text_not_showable">Impossible d’afficher le fichier texte</string>
+    <string name="pdf_not_showable">Impossible d’afficher le PDF</string>
 </resources>

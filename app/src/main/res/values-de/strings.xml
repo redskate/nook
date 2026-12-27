@@ -22,9 +22,9 @@
     <string name="alarm_manager_available_android_12">AlarmManager auf Android 12+ verfügbar</string>
     <string name="android_12_message">Auf Android 12+ musst du möglicherweise die Berechtigung „Präzise Alarme einstellen“ in den App-Einstellungen erteilen, um sicherzustellen, dass das Polling korrekt funktioniert.</string>
     <string name="android_12_title">Android 12+ und AlarmManager</string>
-    <string name="app_footer">NooK - SMS</string>
-    <string name="app_name">NooK</string>
-    <string name="app_title">NooK - Sicherer Messenger</string>
+    <string name="app_footer">NooK+ SMS</string>
+    <string name="app_name">NooK+</string>
+    <string name="app_title">NooK+ - Sicherer Messenger</string>
     <string name="auto_password_generated">⚠️ Passwort aus den Telefonnummern: Es funktioniert, aber wer beide Nummern kennt, kann die Nachrichten lesen</string>
 
     <string name="cancel">Abbrechen</string>
@@ -161,7 +161,7 @@
     <string name="sms_chat_created_with_contact">SMS-Chat erstellt mit %s</string>
     <string name="notification_channel_description">Benachrichtigungen für SMS und Y</string>
 
-    <string name="notification_channel_name">NooK Benachrichtigungen</string>
+    <string name="notification_channel_name">NooK+ Benachrichtigungen</string>
     <string name="sms_send_error">❌ SMS-Sendefehler: %s</string>
     <string name="sms_send_failed">❌ SMS-Senden fehlgeschlagen</string>
     <string name="sms_sent">✅ SMS gesendet</string>
@@ -176,8 +176,8 @@
     <string name="yes">Ja</string>
     <string name="yes_generate">Ja, generieren</string>
 
-    <string name="disclaimer_title">Willkommen bei NooK!\nRechtshinweis</string>
-    <string name="disclaimer_message">NooK Messenger schützt deine SMS mit einer robusten Ende-zu-Ende-Verschlüsselung (AES-256-GCM).\n\n⚠️ Durch Fortfahren erklärst du, dass du Folgendes verstanden hast und akzeptierst:\n\nRechtliche Einhaltung: Du bist allein* verantwortlich für die Einhaltung der Gesetze zur Verwendung von Verschlüsselung in deinem Rechtsgebiet.\n\nLegitime Nutzung: Dieses Tool ist ausschließlich für den persönlichen Datenschutz konzipiert. Jegliche illegale Nutzung ist strengstens untersagt.\n\nTechnische Grenzen: Standard-SMS-Metadaten (Telefonnummern, Zeitstempel) bleiben für deinen Mobilfunkanbieter sichtbar.\n\nEmpfängervoraussetzung: Der Empfänger muss ebenfalls NooK verwenden, um deine verschlüsselten Nachrichten zu lesen.\n\nDer Eigentümer der NooK-App definiert vertrauenswürdige Kontakte, für die NooK - wenn es ausgeführt wird - verschlüsselte SMS entschlüsselt (von einem anderen NooK mit der Nummer des vertrauenswürdigen Kontakts).\n\n🔐 Erforderliche Berechtigungen &amp; Warum:\n\nSMS: Zum Senden und Empfangen verschlüsselter Nachrichten.\n\nKONTAKTE: Zum Auswählen von Empfängern und Verwenden ihrer Telefonnummern zur Erstellung (verschlüsselter) Chats.\n\nTELEFON (Telefonstatus lesen): Zum Identifizieren deiner Telefonnummer als Teil des Verschlüsselungsprozesses.\n\nPOSITION: Nur wenn Du auf 📍 druckst, um Deine Position an deinen Partner zu versenden.\n\nMEDIEN: Wenn du ein Backup oder eine Wiederherstellung eines Chats durchführst, muss NooK in der Lage sein, Dateien auf deinem Gerät zu lesen und zu schreiben.\n\nNooK ist Open-Source und sammelt/teilt keine Daten.\n\nACHTE IMMER AUF:\n\na) Welche Tastatur du verwendest (einige Tastaturen teilen Daten!)\nB) Screenshots, die ohne dein Wissen von anderen APPS gemacht werden (aktiviere den Schutz in NooK),\nC) Sei vorsichtig mit der Zwischenablage, die Text mit Apps teilt, die die Berechtigung haben!\n\n🚨 SICHERHEITS- UND HAFTUNGSHINWEIS:\n\nDie Anwendung wurde monatelang auf Samsung- und Google-Pixel-Geräten getestet.\n\nTROTZDEM BENUTZEN SIE DIESE APP AUF EIGENE GEFAHR.\n\nDie App kann wie jede aktive Software zu einer erhöhten CPU-Auslastung, einem höheren Batterieverbrauch und einer daraus resultierenden Überhitzung des Geräts beitragen, insbesondere bei gleichzeitiger Nutzung mit anderen Anwendungen oder unter extremen Umweltbedingungen (z. B. bei direktem Sonnenlicht).\n\nIN KEINEM FALL KÖNNEN DER ENTWICKLER ODER DIE MITWIRKENDEN VON NOOK HAFTBAR GEMACHT WERDEN für direkte oder indirekte Schäden an Ihrem Gerät, einschließlich, aber nicht beschränkt auf: abnormale Überhitzung, Batterieschäden, Datenverlust, Fehlfunktionen, Batterieexplosionen, Brände oder persönliche Verletzungen, die sich aus der Nutzung dieser Anwendung ergeben.\n\nEs liegt in Ihrer alleinigen Verantwortung:\n1. Den Zustand Ihres Telefons (bis Android 16) oder Tablets während der Nutzung zu überwachen.\n2. Nur Original- oder zertifizierte Akkus und Ladegeräte zu verwenden.\n3. Die Nutzung sofort zu unterbrechen und das Gerät im Falle einer Überhitzung auszuschalten.\n4. Für eine angemessene Belüftung des Geräts zu sorgen.\n5. Die App gemäß den Richtlinien des Geräteherstellers zu verwenden.</string>
+    <string name="disclaimer_title">Willkommen bei NooK+!\nRechtshinweis</string>
+    <string name="disclaimer_message">NooK+ Messenger schützt deine SMS mit einer robusten Ende-zu-Ende-Verschlüsselung (AES-256-GCM).\n\n⚠️ Durch Fortfahren erklärst du, dass du Folgendes verstanden hast und akzeptierst:\n\nRechtliche Einhaltung: Du bist allein* verantwortlich für die Einhaltung der Gesetze zur Verwendung von Verschlüsselung in deinem Rechtsgebiet.\n\nLegitime Nutzung: Dieses Tool ist ausschließlich für den persönlichen Datenschutz konzipiert. Jegliche illegale Nutzung ist strengstens untersagt.\n\nTechnische Grenzen: Standard-SMS-Metadaten (Telefonnummern, Zeitstempel) bleiben für deinen Mobilfunkanbieter sichtbar.\n\nEmpfängervoraussetzung: Der Empfänger muss ebenfalls NooK verwenden, um deine verschlüsselten Nachrichten zu lesen.\n\nDer Eigentümer der NooK-App definiert vertrauenswürdige Kontakte, für die NooK - wenn es ausgeführt wird - verschlüsselte SMS entschlüsselt (von einem anderen NooK mit der Nummer des vertrauenswürdigen Kontakts).\n\n🔐 Erforderliche Berechtigungen &amp; Warum:\n\nSMS: Zum Senden und Empfangen verschlüsselter Nachrichten.\n\nKONTAKTE: Zum Auswählen von Empfängern und Verwenden ihrer Telefonnummern zur Erstellung (verschlüsselter) Chats.\n\nTELEFON (Telefonstatus lesen): Zum Identifizieren deiner Telefonnummer als Teil des Verschlüsselungsprozesses.\n\nPOSITION: Nur wenn Du auf 📍 druckst, um Deine Position an deinen Partner zu versenden.\n\nMEDIEN: Wenn du ein Backup oder eine Wiederherstellung eines Chats durchführst, muss NooK in der Lage sein, Dateien auf deinem Gerät zu lesen und zu schreiben.\n\nNooK ist Open-Source und sammelt/teilt keine Daten.\n\nACHTE IMMER AUF:\n\na) Welche Tastatur du verwendest (einige Tastaturen teilen Daten!)\nB) Screenshots, die ohne dein Wissen von anderen APPS gemacht werden (aktiviere den Schutz in NooK),\nC) Sei vorsichtig mit der Zwischenablage, die Text mit Apps teilt, die die Berechtigung haben!\n\n🚨 SICHERHEITS- UND HAFTUNGSHINWEIS:\n\nDie Anwendung wurde monatelang auf Samsung- und Google-Pixel-Geräten getestet.\n\nTROTZDEM BENUTZEN SIE DIESE APP AUF EIGENE GEFAHR.\n\nDie App kann wie jede aktive Software zu einer erhöhten CPU-Auslastung, einem höheren Batterieverbrauch und einer daraus resultierenden Überhitzung des Geräts beitragen, insbesondere bei gleichzeitiger Nutzung mit anderen Anwendungen oder unter extremen Umweltbedingungen (z. B. bei direktem Sonnenlicht).\n\nIN KEINEM FALL KÖNNEN DER ENTWICKLER ODER DIE MITWIRKENDEN VON NOOK HAFTBAR GEMACHT WERDEN für direkte oder indirekte Schäden an Ihrem Gerät, einschließlich, aber nicht beschränkt auf: abnormale Überhitzung, Batterieschäden, Datenverlust, Fehlfunktionen, Batterieexplosionen, Brände oder persönliche Verletzungen, die sich aus der Nutzung dieser Anwendung ergeben.\n\nEs liegt in Ihrer alleinigen Verantwortung:\n1. Den Zustand Ihres Telefons (bis Android 16) oder Tablets während der Nutzung zu überwachen.\n2. Nur Original- oder zertifizierte Akkus und Ladegeräte zu verwenden.\n3. Die Nutzung sofort zu unterbrechen und das Gerät im Falle einer Überhitzung auszuschalten.\n4. Für eine angemessene Belüftung des Geräts zu sorgen.\n5. Die App gemäß den Richtlinien des Geräteherstellers zu verwenden.</string>
     <string name="disclaimer_agree">ICH STIMME ZU &amp; FORTFAHREN</string>
     <string name="disclaimer_exit">ABBRECHEN &amp; BEENDEN</string>
 
@@ -240,7 +240,7 @@
     <string name="keyboards_managed">Tastaturen verwaltet: %d</string>
     <string name="edit">Bearbeiten</string>
     <string name="back">Zurück</string>
-    <string name="manage_keyboards">NooK - Tastaturverwaltung</string>
+    <string name="manage_keyboards">NooK+ Tastaturverwaltung</string>
     <string name="clear_all">Alles löschen</string>
     <string name="reset_defaults">Auf Standard zurücksetzen</string>
 
@@ -296,7 +296,7 @@
     <string name="sort_order_on">Sortierung: letzte Nachricht unten</string>
     <string name="sort_order_off">Sortierung: letzte Nachricht oben</string>
     <string name="export_failed">Fehler beim Exportieren des Chats</string>
-    <string name="export_encrypted_chat">📤 Chat geschützt exportieren</string>
+    <string name="export_encrypted_chat">📤 Chat sichern</string>
     <string name="export_no_messages">Keine Nachrichten zum Exportieren</string>
     <string name="chatesport_errorfolder">Fehler: Temporärer Ordner kann nicht erstellt werden</string>
     <string name="chatexport_nofilescreated">Fehler: Dateien können nicht erstellt werden</string>
@@ -305,13 +305,13 @@
     <string name="chatesport_password_crypt">Gib ein Passwort mit mindestens 16 Zeichen ein, um den Export zu verschlüsseln, oder lass es leer, um nicht zu verschlüsseln</string>
     <string name="appowner">Eigentümer/in</string>
     <string name="app_owner_hint">PEPPA WUTZ</string>
-    <string name="chatexport_html_title">NooK Chat Export</string>
-    <string name="disclaimer_further_permits">NooK benötigt außerdem die folgenden Berechtigungen:\n\n\n• Kontakte (zur Definition vertrauter Kontakte für Chats)\n• SMS (empfangen/lesen/senden)</string>
+    <string name="chatexport_html_title">NooK+ Chat Export</string>
+    <string name="disclaimer_further_permits">NooK+ benötigt außerdem die folgenden Berechtigungen:\n\n\n• Kontakte (zur Definition vertrauter Kontakte für Chats)\n• SMS (empfangen/lesen/senden)</string>
 
     <string name="export_pwhint_16chars">Passwort (mind. 16 Zeichen)</string>
     <string name="export_pwgeb_16chars">PASSWORT GENERIEREN</string>
     <string name="export_pw_procedi">FORTFAHREN</string>
-    <string name="import_encrypted_chat">📥 Chat importieren</string>
+    <string name="import_encrypted_chat">📥 Chat wiederherstellen</string>
     <string name="rescan_sms_for_this_chat">Heutige SMS für diesen Chat scannen</string>
 
     <string name="toast_initialization_error">Initialisierungsfehler: %s</string>
@@ -323,7 +323,7 @@
     <string name="toast_vibration_disabled">Vibration deaktiviert</string>
     <string name="toast_cannot_open_browser">Browser kann nicht geöffnet werden</string>
     <string name="alert_notification_permission_title">Benachrichtigungsberechtigung</string>
-    <string name="alert_notification_permission_message">Um Nachrichten in Echtzeit zu empfangen, benötigt NooK die Berechtigung, Benachrichtigungen anzuzeigen.</string>
+    <string name="alert_notification_permission_message">Um Nachrichten in Echtzeit zu empfangen, benötigt NooK+ die Berechtigung, Benachrichtigungen anzuzeigen.</string>
     <string name="alert_required_permissions_title">Erforderliche Berechtigungen</string>
     <string name="alert_grant">Erteilen</string>
     <string name="alert_later">Später</string>
@@ -344,7 +344,7 @@
     <string name="load_more_with_count">Zeige %d weitere Nachrichten (von verbleibenden %d)</string>
     <string name="no_more_messages_to_load">Alle Nachrichten bereits angezeigt</string>
     <string name="error_renaming_chat">Fehler beim Umbenennen des Chats</string>
-    <string name="import_explanation">Wichtig: Um die fehlenden verschlüsselten oder kodierten SMS im Chat korrekt wieder einzulesen/neu zu kodieren, dürfen die Verschlüsselungs- und Kodierungsparameter von NooK nicht geändert worden sein.</string>
+    <string name="import_explanation">Wichtig: Um die fehlenden verschlüsselten oder kodierten SMS im Chat korrekt wieder einzulesen/neu zu kodieren, dürfen die Verschlüsselungs- und Kodierungsparameter von NooK+ nicht geändert worden sein.</string>
 
     <string name="file_not_found">Datei nicht gefunden</string>
     <string name="import_invalid_file_format">Nicht unterstütztes Dateiformat. Verwenden Sie .nook oder .zip</string>
@@ -370,7 +370,7 @@
     <!-- APP-Schutz -->
     <string name="app_protection_title4toggle">APP mit Passwort schützen</string>
     <string name="app_protection_title">APP entsperren</string>
-    <string name="app_protection_lock">NooK - Schutz</string>
+    <string name="app_protection_lock">NooK+ Schutz</string>
     <string name="app_protection_dialog_title">Schutzpasswort festlegen</string>
     <string name="app_protection_dialog_message">Geben Sie ein 6-stelliges Passwort ein, um den Zugriff auf die App zu schützen:</string>
     <string name="app_protection_confirm_dialog_message">Passwort bestätigen:</string>
@@ -418,7 +418,7 @@
     <string name="date_of_esport">Exportdatum</string>
     <string name="number_or_messages">Anzahl Nachrichten</string>
     <string name="exported_by">Exportiert von</string>
-    <string name="nook_messenger">NooK Sicherer Messenger</string>
+    <string name="nook_messenger">NooK+ Sicherer Messenger</string>
     <string name="share_exported_chatfile">Exportierten Chat teilen</string>
     <string name="error_filepicker">Fehler bei Dateiauswahl</string>
     <string name="import_no_file_selected">Keine Datei zum Importieren ausgewählt</string>
@@ -724,7 +724,7 @@
 
     <!-- Calls -->
     <string name="call_start">Anrufen (Relay)</string>
-    <string name="call_connecting">Verbindung wird aufgebaut…</string>
+    <string name="call_connecting">Anruf…</string>
     <string name="call_calling">Es klingelt…</string>
     <string name="call_incoming">Eingehender NooK-Anruf</string>
     <string name="call_ongoing">NooK-Anruf läuft</string>
@@ -845,7 +845,7 @@
     <string name="password_generator_qr">Zufälliger Schlüssel mit QR-Code (am sichersten)</string>
     <string name="qr_key_button">Schlüssel per QR-Code austauschen</string>
     <string name="qr_key_choose">Neuen gemeinsamen Schlüssel austauschen</string>
-    <string name="qr_key_choose_info">\nFür eine sichere Verschlüsselung brauchen beide Telefone denselben Schlüssel.</string>
+    <string name="qr_key_choose_info">\nFür eine sichere Verschlüsselung brauchen beide Telefone denselben Schlüssel. Der QR-Code enthält alles: Kodierungspasswort und SiSa-Passwort.</string>
     <string name="qr_key_choose_save">Nach dem Scannen den Schlüssel auf beiden Telefonen speichern!</string>
     <string name="qr_key_show">🔑 Schlüssel erstellen und Code zeigen</string>
     <string name="qr_key_scan">📷 Code des anderen Telefons scannen</string>
@@ -856,6 +856,12 @@
     <string name="qr_key_number_title">Diese Zahl muss auf beiden Telefonen gleich sein. Dann den Schlüssel auf beiden speichern!</string>
     <string name="qr_key_confirm">Sie ist gleich: Schlüssel speichern</string>
     <string name="qr_key_wrong_code">Dieser QR-Code ist kein NooK-Schlüssel</string>
+    <string name="close_panel">Schließen</string>
+    <string name="qr_key_current">🔁 Aktuellen Schlüssel zeigen oder Chat-Daten klonen</string>
+    <string name="qr_key_current_info">Der Schlüssel ändert sich nicht. Für einen Partner, der ihn verloren hat, oder um die Chat-Daten auf dein Ersatztelefon zu klonen (die Nachrichten werden nicht geklont).</string>
+    <string name="qr_key_current_explanation">Für ein Telefon von %1$s, auch ein zweites ohne SIM-Karte.\n\nDort: Chat mit dir → ⚙️ Verschlüsselung/Encoding einstellen → Schloss mit dem QR-Code → Code des anderen Telefons scannen. Wenn NooK gerade erst installiert wurde: Einstellungen von NooK → Nummer prüfen.\n\nSchicke diesen Code niemandem: Wer ihn sieht, kann den Chat lesen.</string>
+    <string name="qr_key_current_number_title">Diese Zahl muss auf beiden Telefonen gleich sein. Dann den Schlüssel auf dem anderen speichern.</string>
+    <string name="qr_key_current_done">Fertig</string>
     <string name="key_advice_title">So tauscht ihr den Schlüssel aus</string>
     <string name="key_advice_text">Der Chat ist nur geschützt, wenn ihr beide denselben Schlüssel habt. Es zählt auch, wie ihr ihn austauscht.\n\n1) Ihr seid zusammen: QR-Code verwenden\nTippe auf das Schloss mit dem QR-Code. Das ist der sicherste Weg und dauert nur ein paar Sekunden.\n\n2) Ihr seid weit voneinander entfernt: Telefon oder Videoanruf\nErstelle mit ↻ 8 Wörter und diktiere sie. An der Stimme erkennst du auch, mit wem du sprichst.\n\n3) Wenn ihr nicht sprechen könnt: E-Mail oder eine andere App\nAuch ein zufälliges Passwort mit mindestens 32 Zeichen ist gut. Schreibe nicht, wofür es ist, und erwähne NooK nicht. Löscht die Nachricht danach auf beiden Seiten.\n\nNie über NooK oder SMS: Genau diesen Weg wollt ihr ja schützen.\n\nDu hast unerwartet einen Schlüssel bekommen? Verwende ihn nicht: Frage deinen Partner zuerst mündlich, ob er ihn wirklich geschickt hat.</string>
     <string name="receipt_sound_title">Ton für Bestätigungen</string>
@@ -908,4 +914,172 @@
         <item quantity="one">🔁 In %d Minute automatisch zurückrufen</item>
         <item quantity="other">🔁 In %d Minuten automatisch zurückrufen</item>
     </plurals>
+    <string name="logistics_own_number">Deine Nummer fehlt: Hier tippen, um das Relay zu nutzen</string>
+    <string name="own_number_open">Nummer prüfen</string>
+    <string name="own_number_info">Manche SIM-Karten verraten Android ihre Nummer nicht. NooK braucht sie für das Relay und für Anrufe.\n\nSchreibe sie mit der Landesvorwahl: NooK schickt eine SMS an dich selbst. Kommt sie hier an, gehört die Nummer dir. Das kostet eine SMS.</string>
+    <string name="own_number_hint">+49 171 1234567</string>
+    <string name="own_number_check">Mit einer SMS prüfen</string>
+    <string name="own_number_sms">NooK: Prüfung der Telefonnummer. Code %1$s. Falls du sie nicht erwartet hast, ignoriere diese SMS.</string>
+    <string name="own_number_waiting">SMS unterwegs. Warte hier…</string>
+    <string name="own_number_verified">Nummer bestätigt: %1$s</string>
+    <string name="own_number_other_sender">Die SMS kam zurück, aber von einer anderen Nummer: %1$s. Wenn es deine ist, schreibe diese.</string>
+    <string name="own_number_timeout">Die SMS kam nicht zurück. Prüfe Nummer und Vorwahl und versuche es noch einmal.</string>
+    <string name="own_number_incomplete">Schreibe die ganze Nummer mit der Landesvorwahl (zum Beispiel +49)</string>
+    <string name="own_number_unknown">Android kennt sie nicht. Ohne Nummer funktionieren nur SMS.</string>
+    <string name="own_number_no_sim">Dieses Telefon hat keine SIM-Karte. Es kann als zweites Telefon deine Nummer benutzen.\n\nEs braucht einen Code von deinem Haupttelefon oder von dem deines Partners. Dort: Chat → ⚙️ Verschlüsselung/Encoding einstellen → Schloss mit dem QR-Code → Aktuellen Schlüssel zeigen oder Chat-Daten klonen. Scanne ihn dann hier.</string>
+    <string name="own_number_spare">%1$s (zweites Telefon)</string>
+    <string name="own_number_forget">Diese Nummer entfernen</string>
+    <string name="qr_current_partner">📱 Für ein Telefon von %1$s</string>
+    <string name="qr_current_spare">📱 Für ein anderes Telefon von mir</string>
+    <string name="qr_current_spare_info">Hat jenes Telefon keine SIM-Karte, übernimmt es auch die Nummer: NooK funktioniert dort mit dem Relay. Die Nachrichten werden nicht geklont.</string>
+    <string name="qr_key_spare_explanation">Für ein anderes Telefon von dir, ohne SIM-Karte.\n\nDort: Einstellungen von NooK → Nummer prüfen → Code des anderen Telefons scannen. Der Chat mit %1$s wird automatisch vorbereitet.\n\nZeige diesen Code niemandem: Wer ihn sieht, kann den Chat lesen und sich als du ausgeben.</string>
+    <string name="spare_title">Zweites Telefon</string>
+    <string name="spare_question">Das wird ein zweites Telefon des Inhabers der Nummer %1$s, für den Chat mit %2$s. Fehlt der Chat, legt NooK ihn an.\n\nOhne SIM-Karte funktioniert nur das Relay, wenn beide den Chat offen haben. Öffnest du den Chat auch auf dem anderen Telefon, gewinnt das zuletzt geöffnete.</string>
+    <string name="spare_use">Benutzen und Chat öffnen</string>
+    <string name="spare_has_sim">Dieses Telefon hat eine SIM-Karte mit eigener Nummer und übernimmt deshalb nur den Schlüssel. Dein Partner muss denselben Schlüssel im Chat mit der Nummer dieser SIM-Karte benutzen.</string>
+    <string name="spare_only_key">Schlüssel speichern</string>
+    <string name="spare_other_chat">Dieser Code ist für den Chat mit %1$s. Öffne diesen Chat und scanne ihn noch einmal.</string>
+    <string name="qr_key_current_none">Dieser Chat hat noch keinen gespeicherten SiSa-Schlüssel mit Kodierungspasswort.\n\nWenn dies das Ersatztelefon ist, benutze „Code des anderen Telefons scannen“: Der Code wird auf dem Haupttelefon gezeigt.</string>
+    <string name="spare_key_without_number">Der Schlüssel ist gespeichert, aber dieser Code enthält keine Telefonnummer, und hier ist keine SIM-Karte.\n\nWähle auf dem anderen Telefon „Aktuellen Schlüssel zeigen oder Chat-Daten klonen“ und scanne jenen Code.</string>
+    <string name="spare_partner_code">Dieser Code enthält einen neuen Schlüssel, aber keine Telefonnummer. Es wurde nichts gespeichert.\n\nWähle auf dem anderen Telefon „Aktuellen Schlüssel zeigen oder Chat-Daten klonen“ und scanne jenen Code.</string>
+    <string name="spare_failed">Der Chat konnte nicht angelegt werden. Es wurde nichts geändert.</string>
+    <string name="qr_current_title">Für welches Telefon ist der Code?</string>
+    <string name="no_sim_no_sms">Ohne SIM-Karte schreibst du nur über das Relay: %1$s muss den Chat offen haben. Der Text bleibt hier.</string>
+    <string name="logistics_other_phone">Dieser Chat ist auf deinem anderen Telefon offen. Hier tippen, um ihn auf diesem zu benutzen</string>
+    <string name="backup_title">Sicherung des Chats</string>
+    <string name="backup_info">%1$d Nachrichten und die zwei Passwörter des Chats: Kodierung und SiSa.\n\nWähle ein Passwort für die Sicherung. Wer es kennt, kann den Chat lesen, auch in Zukunft.</string>
+    <string name="backup_password_again">Passwort wiederholen</string>
+    <string name="backup_generate">Passwort aus Wörtern erstellen</string>
+    <string name="backup_write_down">Schreibe diese Wörter auf Papier: Ohne Passwort lässt sich die Sicherung nicht mehr öffnen.</string>
+    <string name="backup_working">Sicherung läuft…</string>
+    <string name="backup_not_equal">Die beiden Passwörter sind nicht gleich</string>
+    <string name="backup_no_password">Ohne Passwort für die Sicherung:\n\n• jeder, der die Datei hat, kann alles lesen\n• die zwei Passwörter des Chats (Kodierung und SiSa) werden nicht gesichert\n\nFortfahren?</string>
+    <string name="backup_no_password_yes">Ja, ohne Passwort</string>
+    <string name="backup_save">💾 Speichern…</string>
+    <string name="backup_share">📤 Teilen…</string>
+    <string name="backup_saved">Sicherung gespeichert und bis zum Ende noch einmal gelesen: Sie ist in Ordnung.\n\n🔑 Sie enthält auch die zwei Passwörter des Chats: Kodierung und SiSa.\n\nBewahre das Passwort der Sicherung auf: Ohne es lässt sie sich nicht mehr öffnen.</string>
+    <string name="backup_not_readable">Diese Datei ist keine Sicherung von NooK oder sie ist beschädigt.</string>
+    <string name="restore_open">📥 Chat aus einer Sicherung wiederherstellen</string>
+    <string name="restore_title">Chat wiederherstellen</string>
+    <string name="restore_info">Nachrichten, Dokumente und die zwei Passwörter des Chats (Kodierung und SiSa) kommen zurück an ihren Platz. Was schon da ist, wird nicht verdoppelt.</string>
+    <string name="restore_info_open">Diese Sicherung ist ohne Passwort und enthält deshalb nicht die zwei Passwörter des Chats (Kodierung und SiSa). Nachrichten und Dokumente kommen zurück an ihren Platz. Was schon da ist, wird nicht verdoppelt.</string>
+    <string name="restore_password">Passwort der Sicherung</string>
+    <string name="restore_go">Wiederherstellen</string>
+    <string name="restore_wrong_password">Falsches Passwort, oder die Datei ist beschädigt.</string>
+    <string name="restore_done">Chat mit %1$s: %2$d Nachrichten wiederhergestellt.</string>
+    <string name="restore_already_there">%1$d waren schon da.</string>
+    <string name="restore_failed_some">%1$d wurden nicht gespeichert. Versuche es noch einmal: Schon Wiederhergestelltes wird nicht verdoppelt.</string>
+    <string name="restore_new_chat">Der Chat wurde neu angelegt und der Kontakt ist aktiv, aber die zwei Passwörter des Chats (Kodierung und SiSa) sind nicht in der Sicherung. Stelle sie unter ⚙️ Verschlüsselung/Encoding einstellen ein oder hole sie dir von deinem Partner mit dem QR-Code.</string>
+    <string name="backup_files">Mit den Dokumenten: %1$d Fotos, Sprachnachrichten, Videos und andere Dateien (%2$s)</string>
+    <string name="backup_progress">%1$s von %2$s</string>
+    <string name="backup_saved_open">Sicherung gespeichert und bis zum Ende noch einmal gelesen: Sie ist in Ordnung.\n\nDu hast sie ohne Passwort gemacht, deshalb enthält sie nicht die zwei Passwörter des Chats (Kodierung und SiSa). Wenn du sie willst, mache die Sicherung noch einmal mit einem Passwort.</string>
+    <string name="backup_damaged_files">%1$d Dokumente waren nicht lesbar und fehlen.</string>
+    <string name="restore_files">%1$d Dokumente wiederhergestellt.</string>
+    <string name="restore_failed_files">%1$d Dokumente sind nicht zurückgekommen. Du kannst es wiederholen: Nichts wird verdoppelt.</string>
+    <string name="restore_no_space">Zu wenig Platz auf dem Telefon: Es fehlen %1$s. Es wurde nichts geändert.</string>
+    <string name="restore_key_ok">🔑 Auch die zwei Passwörter des Chats sind zurück, Kodierung und SiSa: Ihr könnt euch sofort schreiben.</string>
+    <string name="restore_key_other">🔑 Dieser Chat hat schon andere Passwörter: Sie wurden nicht angetastet.</string>
+    <string name="backup_info_no_key">%1$d Nachrichten.\n\n⚠️ Diesem Chat fehlt mindestens eines seiner zwei Passwörter (Kodierung und SiSa), deshalb können sie nicht in die Sicherung. Stelle sie zuerst unter ⚙️ Verschlüsselung/Encoding einstellen ein.\n\nWähle ein Passwort für die Sicherung.</string>
+    <string name="backup_saved_no_key">Sicherung gespeichert und bis zum Ende noch einmal gelesen: Sie ist in Ordnung.\n\n⚠️ Sie enthält nicht die zwei Passwörter des Chats (Kodierung und SiSa), weil im Chat nicht beide vorhanden sind.\n\nBewahre das Passwort der Sicherung auf: Ohne es lässt sie sich nicht mehr öffnen.</string>
+    <string name="backup_loading">Einen Moment…</string>
+    <string name="restore_working">Wiederherstellung läuft… gönn dir einen Tee oder Kaffee ☕</string>
+    <string name="backup_only_messages">Nur die Nachrichten</string>
+    <string name="backup_show_password">Passwort zeigen oder verbergen</string>
+
+    <!-- Choosing several messages -->
+    <string name="selection_start">Nachrichten auswählen</string>
+    <string name="selection_end">Auswahl beenden</string>
+    <string name="selection_count">Ausgewählt: %1$d</string>
+    <string name="selection_touch">Nachrichten antippen</string>
+    <string name="selection_all">Alle</string>
+    <string name="selection_none">Keine</string>
+    <string name="selection_repeat">🔁 Wiederholen</string>
+    <string name="selection_delete">🗑 Löschen</string>
+    <string name="selection_delete_question">Ausgewählte Nachrichten löschen (%1$d)?</string>
+    <string name="selection_delete_text">Sie verschwinden nur von diesem Telefon und lassen sich nicht wiederherstellen.</string>
+    <string name="selection_delete_files">Auch ihre Fotos, Aufnahmen und Dokumente verschwinden (%1$d).</string>
+    <string name="selection_delete_failed">Nicht gelöschte Nachrichten: %1$d</string>
+    <string name="selection_repeat_question">Ausgewählte Nachrichten wiederholen (%1$d)?</string>
+    <string name="selection_repeat_text">Sie gehen noch einmal an %1$s, eine nach der anderen, von der ältesten zur neuesten.</string>
+    <string name="selection_repeat_sms">%1$s ist gerade nicht im Relay: Die Texte gehen als SMS hinaus, zum Preis deines Anbieters.</string>
+    <string name="selection_repeat_files">Fotos, Aufnahmen und Dokumente gehen nur über das Relay: Sie warten im Chat, bis %1$s da ist.</string>
+    <string name="selection_repeat_received">Darunter sind empfangene Nachrichten (%1$d): %2$s bekommt sie, als hättest du sie geschrieben.</string>
+    <string name="selection_repeat_plain">Achtung: Dieser Chat ist nicht verschlüsselt, die Texte können unterwegs gelesen werden.</string>
+    <string name="selection_repeat_skipped">Nicht wiederholbar: %1$d. Das sind Anrufe, unlesbare Nachrichten, Dokumente, die noch auf das Senden warten oder von denen NooK keine Kopie hat.</string>
+    <string name="selection_repeat_only_sms">Mit „Nur SMS“ gehen Fotos, Aufnahmen und Dokumente nicht hinaus.</string>
+    <string name="selection_repeat_nothing">Es gibt nichts zu wiederholen</string>
+    <string name="selection_repeat_failed">Nicht wiederholte Nachrichten: %1$d</string>
+
+    <!-- "Accompany me" -->
+    <string name="position_now">📍 Senden, wo ich jetzt bin</string>
+    <string name="position_now_info">%1$s bekommt deine Position nur einmal.</string>
+    <string name="escort_button">🧭 Begleite mich</string>
+    <string name="escort_title">Begleite mich</string>
+    <string name="escort_info_short">Eine Zeit lang kann %1$s fragen, wo du bist, und dein Telefon antwortet von selbst. Kommst du nicht rechtzeitig an, wird %1$s benachrichtigt.</string>
+    <string name="escort_info">So lange du willst, kann %1$s „Wo bist du?“ fragen, und dein Telefon antwortet von selbst. Du siehst jede Frage und kannst jederzeit alles beenden.\n\nWenn du ankommst, tippe auf „Ich bin da“. Ist die Zeit um und du tust es nicht, klingelt das Telefon und fragt, ob alles in Ordnung ist. Nach 5 Minuten ohne Antwort sendet es %1$s deine Position.</string>
+    <string name="escort_how_long">Wann bist du spätestens da?</string>
+    <string name="escort_begin">🧭 Los</string>
+    <string name="escort_limits">Über das Relay ist es kostenlos. Sonst ist jede Nachricht, Frage und Antwort eine SMS.\n\nNooK ersetzt nicht den Notruf 112: Ohne Netz oder mit ausgeschaltetem Telefon kann deine Position nicht hinaus.</string>
+    <string name="escort_arrived">✅ Ich bin da</string>
+    <string name="escort_more">Mehr…</string>
+    <string name="escort_more_time">+30 Minuten</string>
+    <string name="escort_stop">⏹ Beenden</string>
+    <string name="escort_where">📍 Wo bist du?</string>
+    <string name="escort_bar_mine">%1$s kann bis %2$s fragen, wo du bist</string>
+    <string name="escort_bar_known">✓ Das Telefon von %1$s weiß es</string>
+    <string name="escort_bar_not_known">Das Telefon von %1$s hat noch nicht bestätigt</string>
+    <string name="escort_bar_his">Du begleitest %1$s bis %2$s</string>
+    <string name="escort_bar_waiting">Frage von %1$s: warte auf die Position…</string>
+    <string name="escort_bar_answered">Letzte Antwort um %1$s</string>
+    <string name="escort_too_early">Du hast gerade gefragt: Warte eine Minute</string>
+    <string name="escort_no_way">Geht nicht hinaus: Hier ist keine SIM, und der Partner ist nicht im Relay</string>
+    <string name="escort_needs_sisa">Damit dich jemand begleiten kann, müsst ihr, du und %1$s, in diesem Chat ein SiSa-Passwort benutzen: So kann niemand sonst fragen, wo du bist.</string>
+    <string name="escort_needs_sim">Damit dich jemand begleiten kann, braucht dieses Telefon eine SIM: So kann deine Position auch bei geschlossenem Chat hinaus.</string>
+    <string name="escort_channel_news">Begleite mich: Nachrichten</string>
+    <string name="escort_channel_alarm">Begleite mich: Alarm</string>
+    <string name="escort_all_right">Alles in Ordnung?</string>
+    <string name="escort_all_right_text">Die Zeit ist um. Tippe auf „Ich bin da“, sonst bekommt %1$s gleich deine Position.</string>
+    <string name="escort_missing_title">⚠️ Keine Nachricht von %1$s</string>
+    <string name="escort_position_at">📍 Position von %1$s</string>
+    <string name="escort_not_found">📍 Position um %1$s nicht gefunden</string>
+    <string name="escort_why_battery">🔋 Das Telefon von %1$s ist fast leer.</string>
+    <string name="escort_why_silent">⚠️ %1$s ist nicht rechtzeitig da und reagiert nicht auf das Telefon.</string>
+    <string name="escort_note_i_begin">%1$s kann bis %2$s fragen, wo du bist</string>
+    <string name="escort_note_i_move_end">Mehr Zeit: bis %1$s</string>
+    <string name="escort_note_sent">%1$s hat gefragt, wo du bist: Position gesendet</string>
+    <string name="escort_note_not_sent">%1$s hat deine Position nicht bekommen: Es gibt keinen Weg, sie zu senden</string>
+    <string name="escort_note_i_am_silent">Du hast nicht geantwortet: %1$s hat deine Position bekommen</string>
+    <string name="escort_note_battery">Akku fast leer: %1$s hat deine Position bekommen</string>
+    <string name="escort_note_i_arrived">Du bist da: %1$s weiß es und kann nicht mehr fragen, wo du bist</string>
+    <string name="escort_note_i_stop">Beendet: %1$s kann nicht mehr fragen, wo du bist</string>
+    <string name="escort_note_forgotten">Nach 12 Stunden von selbst beendet: %1$s kann nicht mehr fragen, wo du bist</string>
+    <string name="escort_note_he_begins">Du begleitest %1$s bis %2$s: Du kannst jederzeit „Wo bist du?“ fragen</string>
+    <string name="escort_note_he_moves_end">%1$s braucht mehr Zeit: bis %2$s</string>
+    <string name="escort_note_he_arrived">%1$s ist angekommen</string>
+    <string name="escort_note_he_stops">%1$s möchte nicht mehr begleitet werden</string>
+    <string name="escort_note_missing">%1$s sollte bis %2$s ankommen und hat sich nicht gemeldet. Frag nach der Position oder ruf an.</string>
+    <string name="escort_begun">Es läuft: %1$s kann bis %2$s fragen, wo du bist.\n\nDu siehst es im grünen Streifen oben im Chat. Wenn du ankommst, tippe dort auf „Ich bin da“.</string>
+    <string name="escort_hours">Stunden</string>
+    <string name="escort_minutes">Minuten</string>
+    <string name="escort_until">Bis %1$s</string>
+    <string name="escort_late">⏰ Ich komme später…</string>
+    <string name="escort_late_how_long">Wie viel später?</string>
+    <string name="escort_late_ok">⏰ Hinzufügen</string>
+
+    <!-- Calls with a weak network -->
+    <string name="call_voice_reduced">Stimme reduziert, um besser durchzukommen, immer verschlüsselt</string>
+    <string name="call_quality_saving">Schwaches Netz, aber die reduzierte Stimme kommt gut durch. Immer verschlüsselt.</string>
+    <string name="call_voice_message">🎤 Auflegen und Sprachnachricht senden</string>
+
+    <!-- Recorded calls -->
+    <string name="call_record">Aufnehmen</string>
+    <string name="call_recording">● Aufnahme läuft</string>
+    <string name="call_recording_partner">...</string>
+    <string name="call_recording_both">● Ihr nehmt beide das Gespräch auf</string>
+    <string name="call_recorded">🔴 Aufgenommenes Gespräch, %1$s. Nur auf diesem Telefon.</string>
+    <string name="call_record_kept">Die Aufnahme ist im Chat</string>
+    <string name="call_record_failed">Die Aufnahme hat nicht geklappt</string>
+    <string name="call_record_old_partner">Das NooK deines Partners ist zu alt: Zum Aufnehmen aktualisieren</string>
+    <string name="text_not_showable">Die Textdatei kann nicht angezeigt werden</string>
+    <string name="pdf_not_showable">Das PDF kann nicht angezeigt werden</string>
 </resources>

@@ -553,10 +553,13 @@ object CryptoManager {
         val manualNumber = prefs.myPhoneNumber
 
         // Use manual number in DEBUG mode if available
-        if (BuildConfig.DEBUG && manualNumber.isNotEmpty()) {
+        if (BuildConfig.DEBUG && manualNumber.any { it.isDigit() }) {
             LogUtils.d(context, TAG, "📱 Using manually configured phone number: $manualNumber")
             return manualNumber
         }
+
+        // Proved with an SMS, or taken over from the phone that this one replaces
+        OwnNumber.saved(context).let { if (it.isNotEmpty()) return it }
 
         // Check if we have permission to read phone state
         val hasPermission = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -605,7 +608,8 @@ object CryptoManager {
                 telephonyManager.line1Number ?: ""
             }
 
-            val normalized = PhoneUtils.normalizePhoneNumber(phoneNumber)
+            // Many SIMs do not tell their number. Normalized, nothing would become a "+" and look like a number.
+            val normalized = if (phoneNumber.any { it.isDigit() }) PhoneUtils.normalizePhoneNumber(phoneNumber) else ""
             if (normalized.isNotEmpty()) {
                 LogUtils.d(context, TAG, "✅ Got device number: $normalized")
             } else {

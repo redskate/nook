@@ -4,13 +4,13 @@ import android.view.View
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.PopupMenu
+import solutions.semweb.nook.call.CallManager
 import solutions.semweb.nook.ChatConversation
 import solutions.semweb.nook.Constants
 import solutions.semweb.nook.LogUtils
 import solutions.semweb.nook.MainActivity
 import solutions.semweb.nook.R
 import solutions.semweb.nook.SharedPreferencesManager
-import solutions.semweb.nook.call.CallManager
 import solutions.semweb.nook.crypto.EncryptionDialogHelper
 import solutions.semweb.nook.data.database.DatabaseActor
 
@@ -139,13 +139,11 @@ object ChatContextMenuHelper {
                     true
                 }
                 6 -> {
-                    val exportManager = ChatImportExportManager.create(activity)
-                    exportManager.showExportPasswordDialog(conversation, chatManager, true)
+                    ChatImportExportManager(activity).showExport(conversation)
                     true
                 }
                 7 -> {
-                    val importManager = ChatImportExportManager.create(activity)
-                    importManager.showImportPasswordDialog()
+                    ChatImportExportManager(activity).showImport(onDone = onConversationModified)
                     true
                 }
                 else -> false

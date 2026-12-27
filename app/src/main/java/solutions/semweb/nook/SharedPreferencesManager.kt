@@ -109,6 +109,11 @@ class SharedPreferencesManager private constructor(private var context: Context)
             prefs.edit().putLong(Constants.KEY_LAST_ACTIVE_TIME, value).apply()
         }
 
+    /** Android-SMS date (ms) up to which NooK has caught up all trusted chats; 0 = never */
+    var lastSmsImportMillis: Long
+        get() = prefs.getLong("last_sms_import_millis", 0L)
+        set(value) { prefs.edit().putLong("last_sms_import_millis", value).apply() }
+
     // App Protection Lock State
     var isAppLocked: Boolean
         get() = prefs.getBoolean("is_app_locked", false)
@@ -152,6 +157,11 @@ class SharedPreferencesManager private constructor(private var context: Context)
         }
 
 
+    /** Read again from the database at the next use: somebody else has written there */
+    fun reloadTrustedContacts() {
+        _trustedContacts = null
+    }
+
     fun getActiveTrustedContacts() = trustedContacts.filter { it.isActive }
 
     fun getActiveTrustedNumbers(): Set<String> = getActiveTrustedContacts()
@@ -160,13 +170,30 @@ class SharedPreferencesManager private constructor(private var context: Context)
 
     fun addTrustedContact(contact: TrustedContact) {
         LogUtils.d(context, "SharedPreferencesManager", "📱 addTrustedContact: ${contact}")
+        // At once: messages of somebody who is not in this list are thrown away
+        _trustedContacts = trustedContacts.filter { it.contactId != contact.contactId } + contact
         ioScope.launch {
             databaseActor.saveTrustedContact(contact)
         }
     }
 
+    /** For a chat that NooK makes by itself. Without this the messages of the partner would be thrown away, as from a stranger. */
+    fun trust(phoneNumber: String, name: String) {
+        val number = PhoneUtils.normalizePhoneNumber(phoneNumber)
+        val known = trustedContacts.find { PhoneUtils.normalizePhoneNumber(it.phoneNumber) == number }
+        when {
+            known == null -> addTrustedContact(TrustedContact(
+                contactId = "nook-" + number.filter { it.isDigit() },
+                phoneNumber = number,
+                displayName = name.ifEmpty { number }
+            ))
+            !known.isActive -> setTrustedContactActive(known.contactId, true)
+        }
+    }
+
     fun removeTrustedContact(contactId: String) {
         LogUtils.d(context, "SharedPreferencesManager", "📱 removeTrustedContact: $contactId")
+        _trustedContacts = trustedContacts.filter { it.contactId != contactId }
         ioScope.launch {
             databaseActor.removeTrustedContact(contactId)
         }
@@ -181,7 +208,7 @@ class SharedPreferencesManager private constructor(private var context: Context)
 
     fun clearTrustedContacts() {
         LogUtils.d(null, "SharedPreferencesManager", "📱 clearTrustedContacts")
-        trustedContacts = emptyList()
+        trustedContacts.forEach { removeTrustedContact(it.contactId) }
     }
 
     // =============================================

@@ -33,6 +33,7 @@ import solutions.semweb.nook.R
 import solutions.semweb.nook.SharedPreferencesManager
 import solutions.semweb.nook.chat.ChatActivity
 import solutions.semweb.nook.chat.ChatManager
+import solutions.semweb.nook.crypto.qr.QrKey
 import solutions.semweb.nook.crypto.qr.QrKeyActivity
 import solutions.semweb.nook.safeRun
 
@@ -134,7 +135,7 @@ object EncryptionDialogHelper {
                     conversation.contactName ?: conversation.phoneNumber))
                 .setView(dialogView)
                 .setPositiveButton(activity.getString(R.string.save), null)  // null listener, we'll set it later
-                .setNegativeButton(activity.getString(R.string.cancel)) { dialog, _ ->
+                .setNegativeButton(activity.getString(R.string.close_panel)) { dialog, _ ->
                     dialog.dismiss()
                 }
                 .setNeutralButton(activity.getString(R.string.default_button)) { dialog, _ ->
@@ -501,9 +502,8 @@ object EncryptionDialogHelper {
             val buttons = activity.layoutInflater.inflate(R.layout.dialog_qr_choice, null)
             val question = AlertDialog.Builder(activity)
                 .setTitle(R.string.qr_key_choose)
-                .setMessage(R.string.qr_key_choose_info)
                 .setView(buttons)
-                .setNegativeButton(R.string.cancel, null)
+                .setNegativeButton(R.string.close_panel, null)
                 .show()
 
             fun open(show: Boolean) = safeRun(TAG, activity) {
@@ -514,18 +514,114 @@ object EncryptionDialogHelper {
                     show = show,
                     encoding = EncryptionMapper.encodingValues[ui.encodingSpinner.selectedItemPosition]
                 ) { key ->
-                    safeRun(TAG, activity) {
+                    fun save() = safeRun(TAG, activity) {
                         ui.encryptionSpinner.setSelection(EncryptionMapper.encryptionValues.indexOf(EncryptionMapper.ENCRYPTION_SISA))
                         ui.encodingSpinner.setSelection(EncryptionMapper.encodingValues.indexOf(key.encoding))
                         ui.encodingPasswordInput.setText(key.encodingPassword)
                         ui.encryptionPasswordInput.setText(key.password)
                         panel.getButton(AlertDialog.BUTTON_POSITIVE)?.performClick()
                     }
+                    if (key.isForSpare) becomeSpare(key, conversation, panel, activity) { save() }
+                    else {
+                        save()
+                        if (SparePhone.needsNumber(activity)) SparePhone.tell(activity, activity.getString(R.string.spare_key_without_number))
+                    }
                 }
             }
             buttons.findViewById<View>(R.id.qr_choice_show).setOnClickListener { open(show = true) }
             buttons.findViewById<View>(R.id.qr_choice_scan).setOnClickListener { open(show = false) }
+
+            // The saved key, not what is written in the fields: only that one works in the chat
+            buttons.findViewById<View>(R.id.qr_choice_current).setOnClickListener {
+                safeRun(TAG, activity) {
+                    val saved = savedKey(conversation, activity)
+                    if (saved != null) {
+                        question.dismiss()
+                        chooseReceiver(saved, conversation, activity)
+                    } else AlertDialog.Builder(activity)        // say why, instead of hiding the button
+                        .setTitle(R.string.qr_key_current)
+                        .setMessage(R.string.qr_key_current_none)
+                        .setPositiveButton(android.R.string.ok, null)
+                        .show()
+                }
+            }
         }
+    }
+
+    /** The key in use: for a phone of the partner, or for another own one. Without SIM it takes over the number, too. */
+    private fun chooseReceiver(key: QrKey, conversation: ChatConversation, activity: AppCompatActivity) {
+        val partner = conversation.contactName ?: conversation.phoneNumber
+        val buttons = activity.layoutInflater.inflate(R.layout.dialog_qr_current, null)
+        val question = AlertDialog.Builder(activity)
+            .setTitle(R.string.qr_current_title)
+            .setView(buttons)
+            .setNegativeButton(R.string.close_panel, null)
+            .show()
+
+        fun show(forOwnPhone: Boolean) = safeRun(TAG, activity) {
+            question.dismiss()
+            val own = CryptoManager.getOwnPhoneNumber(activity.applicationContext)
+            if (own.isEmpty()) {
+                OwnNumberDialog.show(activity) { relayAgain(activity) }
+                return@safeRun
+            }
+            val code = if (forOwnPhone) {
+                key.forSpare(own, conversation.phoneNumber, conversation.contactName.orEmpty())
+            } else {
+                // For a phone of the partner everything is the other way round: there I am the partner
+                val myName = SharedPreferencesManager.getInstance(activity).appOwnerName
+                key.forSpare(conversation.phoneNumber, own, if (myName == activity.getString(R.string.appowner)) "" else myName)
+            }
+            QrKeyActivity.showExisting(activity, partner, code, forOwnPhone)
+        }
+        buttons.findViewById<Button>(R.id.qr_current_partner).apply {
+            text = activity.getString(R.string.qr_current_partner, partner)
+            setOnClickListener { show(forOwnPhone = false) }
+        }
+        buttons.findViewById<View>(R.id.qr_current_spare).setOnClickListener { show(forOwnPhone = true) }
+    }
+
+    private fun relayAgain(activity: AppCompatActivity) {
+        (activity as? ChatActivity)?.restartRelayForCurrentChat()
+    }
+
+    /** This phone has scanned the code for a spare phone. Its number is taken over only without SIM, and after a question. */
+    private fun becomeSpare(
+        key: QrKey,
+        conversation: ChatConversation,
+        panel: AlertDialog,
+        activity: AppCompatActivity,
+        save: () -> Unit
+    ) {
+        fun digits(number: String) = number.filter { it.isDigit() }
+        val chat = digits(conversation.phoneNumber)
+        val own = CryptoManager.getOwnPhoneNumber(activity.applicationContext)
+        fun isOwn(number: String) = own.isEmpty() || OwnNumber.isSame(number, own.removePrefix("+"))
+        when {
+            // The code knows the partner: it does not matter which chat is open
+            !OwnNumber.hasSim(activity) -> {
+                panel.dismiss()
+                SparePhone.takeOver(activity, key)
+            }
+            // With a SIM only the key counts. The phone that has this number already needs no questions,
+            // and a SIM that does not tell its number is believed.
+            chat == digits(key.partner) && isOwn(key.owner) -> save()
+            chat == digits(key.owner) && isOwn(key.partner) -> save()
+            chat != digits(key.partner) -> SparePhone.tell(activity, activity.getString(R.string.spare_other_chat, key.partner))
+            else -> AlertDialog.Builder(activity)
+                .setTitle(R.string.spare_title)
+                .setMessage(R.string.spare_has_sim)
+                .setPositiveButton(R.string.spare_only_key) { _, _ -> save() }
+                .setNegativeButton(R.string.close_panel, null)
+                .show()
+        }
+    }
+
+    /** null if the chat has no SiSa key yet */
+    private fun savedKey(conversation: ChatConversation, activity: AppCompatActivity): QrKey? {
+        if (conversation.encryptionScheme != EncryptionMapper.ENCRYPTION_SISA) return null
+        val password = CryptoManager.getSavedPasswordForChat(activity, conversation.phoneNumber)
+        return QrKey.of(conversation.encoding, conversation.encodingPassword, password)
     }
 
     private fun generateWordPassword(ui: EncryptionDialogUIElements, activity: AppCompatActivity) {
@@ -681,7 +777,7 @@ object EncryptionDialogHelper {
         }
     }
 
-    private fun saveEncryptionEncodingConfiguration(
+    internal fun saveEncryptionEncodingConfiguration(
         selectedEncryption: String,
         selectedEncoding: String,
         encryptionPassword: String,

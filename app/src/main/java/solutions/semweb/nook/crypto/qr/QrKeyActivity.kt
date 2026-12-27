@@ -34,6 +34,8 @@ class QrKeyActivity : BaseActivity(), QrCamera.Listener {
 
     companion object {
         private const val EXTRA_SHOW = "show"
+        private const val EXTRA_EXISTING = "existing"
+        private const val EXTRA_OWN_PHONE = "own_phone"
         private const val EXTRA_ENCODING = "encoding"
         private const val EXTRA_PARTNER = "partner"
         private const val KEY = "nook_qr_key"
@@ -41,9 +43,21 @@ class QrKeyActivity : BaseActivity(), QrCamera.Listener {
         /** Only in memory: a secret has no place in an Intent. It survives a restart of this screen. */
         private var current: QrKey? = null
 
+        /** Shows the key that the chat already uses, for a phone of the partner or another own one. It changes nothing. */
+        fun showExisting(activity: AppCompatActivity, partner: String, key: QrKey, forOwnPhone: Boolean) =
+            start(activity, partner, show = true, encoding = key.encoding, existing = key, forOwnPhone = forOwnPhone) { }
+
         /** @param onKey called if the user has confirmed the key */
-        fun start(activity: AppCompatActivity, partner: String, show: Boolean, encoding: String, onKey: (QrKey) -> Unit) {
-            current = null
+        fun start(
+            activity: AppCompatActivity,
+            partner: String,
+            show: Boolean,
+            encoding: String,
+            existing: QrKey? = null,
+            forOwnPhone: Boolean = false,
+            onKey: (QrKey) -> Unit
+        ) {
+            current = existing
             var launcher: ActivityResultLauncher<Intent>? = null
             launcher = activity.activityResultRegistry.register(KEY, ActivityResultContracts.StartActivityForResult()) { result ->
                 launcher?.unregister()
@@ -54,6 +68,8 @@ class QrKeyActivity : BaseActivity(), QrCamera.Listener {
             launcher.launch(
                 Intent(activity, QrKeyActivity::class.java)
                     .putExtra(EXTRA_SHOW, show)
+                    .putExtra(EXTRA_EXISTING, existing != null)
+                    .putExtra(EXTRA_OWN_PHONE, forOwnPhone)
                     .putExtra(EXTRA_ENCODING, encoding)
                     .putExtra(EXTRA_PARTNER, partner)
             )
@@ -66,6 +82,7 @@ class QrKeyActivity : BaseActivity(), QrCamera.Listener {
     private lateinit var code: ImageView
     private var isVisible = false
     private var shows = false
+    private var isExisting = false
     private var hasToldWrongCode = false
 
     /** The code on the screen must not end up in a screenshot, whatever the settings say */
@@ -81,15 +98,23 @@ class QrKeyActivity : BaseActivity(), QrCamera.Listener {
         setContentView(R.layout.activity_qr_key)
 
         shows = intent.getBooleanExtra(EXTRA_SHOW, false)
+        isExisting = intent.getBooleanExtra(EXTRA_EXISTING, false)
+        if (isExisting && current == null) {        // NooK was restarted: never show another key in its place
+            finish()
+            return
+        }
         camera = QrCamera(this, this)
         frame = findViewById(R.id.qr_frame)
         picture = findViewById(R.id.qr_picture)
         code = findViewById(R.id.qr_code)
 
-        findViewById<TextView>(R.id.qr_title).text = getString(R.string.qr_key_title, intent.getStringExtra(EXTRA_PARTNER).orEmpty())
+        findViewById<TextView>(R.id.qr_title).text = 
+            intent.getStringExtra(EXTRA_PARTNER).orEmpty().let {
+                if (it.isEmpty()) getString(R.string.spare_title) else getString(R.string.qr_key_title, it)
+            }
         findViewById<ImageButton>(R.id.qr_close).setOnClickListener { finish() }
         findViewById<Button>(R.id.qr_confirm).setOnClickListener {
-            setResult(Activity.RESULT_OK)
+            if (!isExisting) setResult(Activity.RESULT_OK)      // the key in use is already saved
             finish()
         }
         if (shows) {
@@ -134,11 +159,18 @@ class QrKeyActivity : BaseActivity(), QrCamera.Listener {
 
     private fun showState() {
         val key = current
-        findViewById<TextView>(R.id.qr_explanation).setText(when {
-            shows -> R.string.qr_key_show_explanation
-            key == null -> R.string.qr_key_scan_explanation
-            else -> R.string.qr_key_scan_done
-        })
+        findViewById<TextView>(R.id.qr_explanation).text = when {
+            isExisting -> getString(
+                if (intent.getBooleanExtra(EXTRA_OWN_PHONE, false)) R.string.qr_key_spare_explanation else R.string.qr_key_current_explanation,
+                intent.getStringExtra(EXTRA_PARTNER).orEmpty())
+            shows -> getString(R.string.qr_key_show_explanation)
+            key == null -> getString(R.string.qr_key_scan_explanation)
+            else -> getString(R.string.qr_key_scan_done)
+        }
+        if (isExisting) {
+            findViewById<TextView>(R.id.qr_number_title).setText(R.string.qr_key_current_number_title)
+            findViewById<Button>(R.id.qr_confirm).setText(R.string.qr_key_current_done)
+        }
         picture.visibility = if (key == null) View.VISIBLE else View.GONE
         code.visibility = if (key != null && shows) View.VISIBLE else View.GONE
         if (key != null && shows) code.setImageDrawable(drawing(key.toText()))

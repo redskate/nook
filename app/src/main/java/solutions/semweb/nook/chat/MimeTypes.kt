@@ -60,6 +60,7 @@ object MimeTypes {
             "wma" -> "audio/x-ms-wma"
             "mid", "midi" -> "audio/midi"
             "opus" -> "audio/opus"
+            "amr" -> "audio/amr"
 
             // Video
             "mp4" -> "video/mp4"
@@ -129,5 +130,12 @@ object MimeTypes {
 
             else -> "application/octet-stream"
         }
+    }
+
+    /** True for files that can be shown as plain text in the built-in viewer. */
+    fun isTextLike(fileName: String): Boolean {
+        val type = mimeTypeOf(fileName)
+        return type.startsWith("text/") ||
+            type == "application/json" || type == "application/xml" || type == "application/sql"
     }
 }
