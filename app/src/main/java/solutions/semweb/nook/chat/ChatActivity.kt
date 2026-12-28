@@ -1,13 +1,15 @@
 package solutions.semweb.nook.chat
 
+import solutions.semweb.nook.relaying.SeenReceipts
+import solutions.semweb.nook.relaying.WaitingFiles
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.AlertDialog
-import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
@@ -60,6 +62,10 @@ import solutions.semweb.nook.AppStateTracker
 import solutions.semweb.nook.BuildConfig
 import solutions.semweb.nook.ChatConversation
 import solutions.semweb.nook.ChatMessage
+import solutions.semweb.nook.call.CallActivity
+import solutions.semweb.nook.call.CallManager
+import solutions.semweb.nook.photo.PhotoMessageActivity
+import solutions.semweb.nook.video.VideoMessageActivity
 import solutions.semweb.nook.Constants
 import solutions.semweb.nook.LogUtils
 import solutions.semweb.nook.MainActivity
@@ -68,32 +74,33 @@ import solutions.semweb.nook.MemoryMonitor
 import solutions.semweb.nook.PhoneUtils
 import solutions.semweb.nook.R
 import solutions.semweb.nook.SharedPreferencesManager
-import solutions.semweb.nook.call.CallActivity
-import solutions.semweb.nook.call.CallManager
+import solutions.semweb.nook.documents.OutsideCopies
 import solutions.semweb.nook.crypto.ChatSafeCopyManager
 import solutions.semweb.nook.crypto.CryptoManager
+import solutions.semweb.nook.crypto.OwnNumber
+import solutions.semweb.nook.crypto.OwnNumberDialog
 import solutions.semweb.nook.crypto.EncryptionMapper
 import solutions.semweb.nook.data.database.DatabaseActor
 import solutions.semweb.nook.data.database.DatabaseManager
-import solutions.semweb.nook.documents.OutsideCopies
 import solutions.semweb.nook.keyboards.KeyboardManagementActivity
 import solutions.semweb.nook.keyboards.KeyboardSafetyManager
-import solutions.semweb.nook.photo.PhotoMessageActivity
+import solutions.semweb.nook.escort.EscortBar
+import solutions.semweb.nook.escort.EscortManager
 import solutions.semweb.nook.relaying.FilePrivacyLevel
 import solutions.semweb.nook.relaying.FileTransferManager
 import solutions.semweb.nook.relaying.FileTransferManagerWRAPPER
-import solutions.semweb.nook.relaying.SeenReceipts
 import solutions.semweb.nook.relaying.SignalingManager
-import solutions.semweb.nook.relaying.WaitingFiles
 import solutions.semweb.nook.relaying.WebRTCTransferListener
 import solutions.semweb.nook.relaying.WebRTCTransferProgress
 import solutions.semweb.nook.relaying.WebRTCTransferStatus
 import solutions.semweb.nook.safeRun
 import solutions.semweb.nook.safeRunSuspend
+import solutions.semweb.nook.sms.DeletedSmsTombstones
 import solutions.semweb.nook.sms.SmsScanner
-import solutions.semweb.nook.video.VideoMessageActivity
 import java.io.File
 import java.io.IOException
+import java.util.Date
+import java.util.Locale
 import java.util.concurrent.atomic.AtomicBoolean
 
 class ChatActivity : AppCompatActivity() {
@@ -101,6 +108,8 @@ class ChatActivity : AppCompatActivity() {
     companion object {
         /** A text for the input field, not sent */
         const val EXTRA_DRAFT = "draft"
+        const val EXTRA_SHARED = "shared"       // files of another app have just been added
+        const val EXTRA_VOICE = "voice"         // begins at once with a voice message
 
         /** Waits here while Android asks where to save it: it remains also if this activity is created again */
         private var toSave: ChatFile? = null
@@ -239,6 +248,7 @@ class ChatActivity : AppCompatActivity() {
     private val MAX_FONT_SIZE = 24f
     private val FONT_SIZE_STEP = 2f
     private lateinit var scaleDetector: ScaleGestureDetector
+    private lateinit var selection: MessageSelection
     private lateinit var databaseActor: DatabaseActor
 
     private val chatUpdateReceiver = object : BroadcastReceiver() {
@@ -402,6 +412,17 @@ class ChatActivity : AppCompatActivity() {
         setupMemoryMonitor()
         setChatTitle()  // Now signalingManager is initialized
         loadMessages()
+        silentCatchUpThisChat()
+        if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_VOICE, false)) {
+            intent.removeExtra(EXTRA_VOICE)
+            // The call must give the microphone back first
+            messageInput.postDelayed({ if (!isFinishing && !isDestroyed) startVoiceRecording() }, 1_000)
+        }
+        if (savedInstanceState == null && intent.getBooleanExtra(EXTRA_SHARED, false)) {
+            intent.removeExtra(EXTRA_SHARED)
+            // In a moment it is known whether the partner is there: then they leave by themselves
+            messageInput.postDelayed({ conversation?.let { askToTellPartner(it) } }, 3_000)
+        }
         intent.getStringExtra(EXTRA_DRAFT)?.let { draft ->
             intent.removeExtra(EXTRA_DRAFT)
             if (messageInput.text.isEmpty()) {
@@ -496,7 +517,18 @@ class ChatActivity : AppCompatActivity() {
         if (isDestroyed) return
         updateToolbarColorForRelay()
         setChatTitle()
+        // Partner just became reachable on the relay → flush any queued retract/edit for this chat.
+        if (!prefs.pureSmsMode && signalingManager.isPeerInRoom(phoneNumber)) {
+            conversation?.let { conv ->
+                GlobalScope.launch(Dispatchers.IO) { chatManager.flushPendingOps(conv) }
+            }
+        }
     }
+
+    /** Without it there is no relay and no call. The status line says it, and a tap on it helps. */
+    private var isOwnNumberMissing = false
+
+    private fun askOwnNumber() = OwnNumberDialog.show(this) { restartRelayForCurrentChat() }
 
     /**
      * Join the relay room for this conversation
@@ -513,6 +545,7 @@ class ChatActivity : AppCompatActivity() {
             CryptoManager.getOwnPhoneNumber(this)
         }
 
+        isOwnNumberMissing = myPhone.isEmpty()
         if (myPhone.isEmpty()) {
             LogUtils.w(this, TAG, "⚠️ Own phone number not available, skipping relay")
             runOnUiThread {
@@ -602,6 +635,10 @@ class ChatActivity : AppCompatActivity() {
 
     private fun askCallBySms() {
         val chat = conversation ?: return
+        if (isOwnNumberMissing) {
+            askOwnNumber()
+            return
+        }
         val problem = when {
             chat.encryptionScheme != EncryptionMapper.ENCRYPTION_SCHEME_SISA -> R.string.call_sisa_required
             // Without relay the call could not start: no SMS for nothing
@@ -744,7 +781,7 @@ class ChatActivity : AppCompatActivity() {
 
         val sendPosition = View.OnClickListener {
             LogUtils.d(this, "ChatActivity", "📎 Send location button clicked")
-            sendCurrentLocation()
+            escortBar.choose(sendPosition = { sendCurrentLocation() })
             collapseActions()
         }
         sendPositionButton.setOnClickListener(sendPosition)
@@ -759,6 +796,15 @@ class ChatActivity : AppCompatActivity() {
 
 
     // Location permission launcher
+    private lateinit var escortBar: EscortBar
+
+    private val escortPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { permissions ->
+        if (permissions.values.any { it }) escortBar.prepare()
+        else showToast(getString(R.string.location_permission_required), true)
+    }
+
     private val locationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) { permissions ->
@@ -1418,13 +1464,8 @@ class ChatActivity : AppCompatActivity() {
         val latitude = location.latitude
         val longitude = location.longitude
 
-        // Create OpenStreetMap link (privacy-friendly)
-        val osmUrl = "https://www.openstreetmap.org/?mlat=$latitude&mlon=$longitude&zoom=15"
-        val latFormatted = String.format("%.6f", latitude)
-        val lonFormatted = String.format("%.6f", longitude)
-        val geoUri = "Geo:\n$latitude\n$longitude\nZoom=15"
-        val locationText=getString(R.string.i_am_here)
-        val messageText = "$locationText\n\nOpenStreetMap: $osmUrl\n\n$geoUri"
+        // With a link to OpenStreetMap (privacy-friendly). As an SMS only the coordinates leave.
+        val messageText = PositionText.complete(getString(R.string.i_am_here), latitude, longitude)
 
         LogUtils.d(this, "ChatActivity", "📍 Sending location message: $messageText")
 
@@ -1531,6 +1572,7 @@ class ChatActivity : AppCompatActivity() {
                     onConversationModified = {
                         conversation = getConversationById(conversationId ?: return@show)
                         updateToolbarColor()
+                        setChatTitle()
                         loadMessages()
                     },
                     onChatDeleted = {
@@ -1665,7 +1707,7 @@ class ChatActivity : AppCompatActivity() {
             emptyList(),
             this,
             onMessageLongClick = { message ->
-                showMessageOptions(message)
+                if (adapter.isSelecting) adapter.toggle(message.id) else showMessageOptions(message)
             },
             onLoadMoreClick = {
                 handleSwipeToLoadMore()
@@ -1691,6 +1733,9 @@ class ChatActivity : AppCompatActivity() {
         LogUtils.d(this, "ChatActivity", "✅ Adapter configured with MSG_SEQ: $currentMsgSeq")
 
         recyclerView.adapter = adapter
+        escortBar = EscortBar(this, { conversation }, escortPermissionLauncher)
+        selection = MessageSelection(this, recyclerView, adapter, chatManager,
+            chat = { conversation }, reload = { loadMessages() }, filesAreWaiting = { askToTellPartner(it) })
 
         val isDefaultEncr = isDefaultEncryptionChat()
         adapter.setDefaultEncryptionMode(isDefaultEncr)
@@ -1877,6 +1922,7 @@ class ChatActivity : AppCompatActivity() {
 
     private fun loadMessages() {
         if (isLoadingMessages) return
+        if (::selection.isInitialized && selection.postponesLoading()) return
 
         if (conversationId == null) {
             LogUtils.e(this, "ChatActivity", "❌ conversationId is null, messageloading impossible")
@@ -2317,6 +2363,14 @@ class ChatActivity : AppCompatActivity() {
             return
         }
 
+        // Without SIM there is no SMS. The text stays here, instead of getting lost.
+        if (!signalingManager.isPeerInRoom(phoneNumber) && !(BuildConfig.DEBUG && prefs.isSmsLoopbackMode()) && !OwnNumber.hasSim(this)) {
+            val reason = if (signalingManager.isOnOtherPhone(phoneNumber)) getString(R.string.logistics_other_phone)
+                else getString(R.string.no_sim_no_sms, conversation?.contactName ?: phoneNumber)
+            Toast.makeText(this, reason, Toast.LENGTH_LONG).show()
+            return
+        }
+
         LogUtils.d(this, "ChatActivity", "✈️ Sending message: '$text', YChat: $isYChat")
 
         val mid = chatActAddOutgoingMessageToChat(text)
@@ -2426,6 +2480,12 @@ class ChatActivity : AppCompatActivity() {
     private fun showMessageOptions(message: ChatMessage) {
         val popup = PopupMenu(this, findViewById(R.id.chat_title))
 
+        popup.menu.add(getString(R.string.selection_start)).setOnMenuItemClickListener {
+            hideKeyboard()
+            selection.start(message)
+            true
+        }
+
         popup.menu.add(getString(R.string.zoom_in)).setOnMenuItemClickListener {
             increaseFontSize()
             true
@@ -2439,7 +2499,7 @@ class ChatActivity : AppCompatActivity() {
         popup.menu.add(getString(R.string.separator)).isEnabled = false
 
         // A call: there is nothing to send or to decrypt
-        if (ChatMessageView(message).call != null) {
+        if (ChatMessageView(message).isLine) {
             popup.menu.add(getString(R.string.copy_text)).setOnMenuItemClickListener {
                 copyToClipboard(message.text)
                 true
@@ -2489,6 +2549,65 @@ class ChatActivity : AppCompatActivity() {
             true
         }
 
+        // Retract (unsend) for the partner — relay messages only, sent OR received.
+        // Relay-delivered content leaves no SMS on the partner's phone, so this is a true removal.
+        // A document/voice/video is matched by its shared file_id; a text message by its shared id
+        // (our own id if we sent it, the stored tx_id if we received it).
+        // The 50-window limit only matters when the partner must SCAN: that's for a message WE sent
+        // (the partner looks up its received copy by tx_id among its latest 50). For a message we
+        // received, the partner finds its own sent copy by id directly (fast path), so no limit there.
+        val withinScanWindow = !message.isOutgoing || adapter.countNewer(message) < 50
+        val retractFileId: String? =
+            if (message.metadata?.get("type") == "file_transfer" || message.metadata?.get("is_FT") == "true")
+                message.metadata?.get("file_id") else null
+        val retractMuid: Long? = if (message.isOutgoing) message.id
+            else message.metadata?.get(SeenReceipts.KEY_SENDER_ID)?.toLongOrNull()
+        val isRelayText = message.metadata?.get("crr") == "R" && retractMuid != null
+        if (withinScanWindow && (retractFileId != null || isRelayText)) {
+            popup.menu.add(getString(R.string.menu_retract)).setOnMenuItemClickListener {
+                val conv = conversation ?: return@setOnMenuItemClickListener true
+                GlobalScope.launch(Dispatchers.IO) {
+                    // Send (or queue if the partner is offline); the local copy is removed either way.
+                    val sent = if (retractFileId != null)
+                        chatManager.sendOrQueueRetract(conv, -1L, retractFileId)
+                    else
+                        chatManager.sendOrQueueRetract(conv, retractMuid ?: -1L, null)
+                    chatManager.deleteMessage(message.id)
+                    runOnUiThread {
+                        loadMessages()
+                        showToast(getString(if (sent) R.string.message_retracted else R.string.op_queued), !sent)
+                    }
+                }
+                true
+            }
+        }
+
+        // Edit (modifica) — only our own relay messages: the text body, or an object's comment.
+        val editFileId: String? =
+            if (message.metadata?.get("type") == "file_transfer" || message.metadata?.get("is_FT") == "true")
+                message.metadata?.get("file_id") else null
+        val canEditText = message.isOutgoing && editFileId == null && message.metadata?.get("crr") == "R"
+        val canEditComment = message.isOutgoing && editFileId != null
+        if (withinScanWindow && (canEditText || canEditComment)) {
+            popup.menu.add(getString(R.string.menu_edit)).setOnMenuItemClickListener {
+                val conv = conversation ?: return@setOnMenuItemClickListener true
+                val current = if (canEditComment) (message.metadata?.get("comment") ?: "") else message.text
+                showEditMessageDialog(current) { newText ->
+                    GlobalScope.launch(Dispatchers.IO) {
+                        val sent = if (canEditComment)
+                            chatManager.editCommentAndSend(conv, message.id, editFileId!!, newText)
+                        else
+                            chatManager.editTextAndSend(conv, message.id, newText)
+                        runOnUiThread {
+                            loadMessages()
+                            showToast(if (sent) getString(R.string.message_edited) else getString(R.string.op_queued), !sent)
+                        }
+                    }
+                }
+                true
+            }
+        }
+
         popup.menu.add(getString(R.string.delete_message)).setOnMenuItemClickListener {
             deleteMessage(message)
             true
@@ -2496,6 +2615,28 @@ class ChatActivity : AppCompatActivity() {
 
 
         popup.show()
+    }
+
+    /** Small dialog to edit a message's text (or an object's comment), pre-filled with the current value. */
+    private fun showEditMessageDialog(current: String, onConfirm: (String) -> Unit) {
+        val input = EditText(this)
+        input.setText(current)
+        input.setSelection(current.length)
+        val pad = dpToPx(16)
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad)
+            addView(input)
+        }
+        AlertDialog.Builder(this)
+            .setTitle(getString(R.string.menu_edit))
+            .setView(layout)
+            .setPositiveButton(getString(R.string.save)) { _, _ ->
+                val t = input.text.toString().trim()
+                if (t.isNotEmpty()) onConfirm(t)
+            }
+            .setNegativeButton(getString(R.string.cancel), null)
+            .show()
     }
 
     private fun copyMessageSafely(text: String) {
@@ -2540,7 +2681,7 @@ class ChatActivity : AppCompatActivity() {
     private fun resendMessage(text: String, messageId: Long) {
         if (this.conversation != null) {
             //text containst prolog - cleanup text / avoid duplicating prolog
-            val cleantext = cleanupIndicator( text )
+            val cleantext = withoutIndicator(text)
             chatManager.sendMessage(this, this.conversation!!, cleantext, messageId)
         }
     }
@@ -2558,6 +2699,10 @@ class ChatActivity : AppCompatActivity() {
             .setTitle(getString(R.string.delete_message_question))
             .setMessage(getString(R.string.do_you_really_want_to_delete_this_message))
             .setPositiveButton(getString(R.string.yes)) { dialog, _ ->
+                // Remember the deletion so the SMS catch-up won't re-import it later
+                if (!message.isOutgoing) {
+                    conversation?.let { DeletedSmsTombstones.add(this, it.phoneNumber, message.timestamp) }
+                }
                 val success = chatManager.deleteMessage(message.id.toLong())
                 if (success) {
                     loadMessages()
@@ -2594,14 +2739,12 @@ class ChatActivity : AppCompatActivity() {
         }
 
         val contactName = conversation?.contactName ?: phoneNumber
+        // Durate <= 48h tolte: le copre già il catch-up automatico (finestra fissa di 2 giorni).
         val options = arrayOf(
-            this.getString(R.string.lasthours_scan_hours, 6),
-            this.getString(R.string.lasthours_scan_hours, 12),
-            this.getString(R.string.lasthours_scan_hours, 24),
-            this.getString(R.string.lasthours_scan_hours, 48),
             this.getString(R.string.lasthours_scan_days, 3),
             this.getString(R.string.lasthours_scan_days, 7),
-            this.getString(R.string.smsscanduration_personalized )
+            // riga vuota davanti per staccarlo da "7 giorni"
+            "\n" + this.getString(R.string.smsscanduration_personalized)
         )
 
         // Crea una view semplice programmaticamente
@@ -2625,12 +2768,9 @@ class ChatActivity : AppCompatActivity() {
             .setView(layout)
             .setItems(options) { _, which ->
                 when (which) {
-                    0 -> startSmsScanForThisChat(6)
-                    1 -> startSmsScanForThisChat(12)
-                    2 -> startSmsScanForThisChat(24)
-                    3 -> startSmsScanForThisChat(48)
-                    4 -> startSmsScanForThisChat(168)
-                    5 -> showCustomScanDialogForThisChat()
+                    0 -> startSmsScanForThisChat(72, rangeLabel = options[0])    // 3 giorni
+                    1 -> startSmsScanForThisChat(168, rangeLabel = options[1])   // 7 giorni
+                    2 -> showCustomScanDialogForThisChat()
                 }
             }
             .setNegativeButton("Annulla", null)
@@ -2648,18 +2788,26 @@ class ChatActivity : AppCompatActivity() {
         val contactName = conversation?.contactName ?: phoneNumber
         val input = EditText(this)
         input.inputType = InputType.TYPE_CLASS_NUMBER
-        input.hint = this.getString(R.string.hourstoscansms_72)+""
+        input.hint = "3"   // giorni
+        // Same padding as the main scan-options panel, so it looks consistent
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val padding = dpToPx(16)
+            setPadding(padding, padding, padding, padding)
+            addView(input)
+        }
 
         AlertDialog.Builder(this)
             .setTitle(this.getString(R.string.personalized_sms_scanning, contactName))
-            .setMessage(this.getString(R.string.howmanyhoursbackcheck))
-            .setView(input)
+            .setMessage(this.getString(R.string.howmanydaysbackcheck))
+            .setView(layout)
             .setPositiveButton(this.getString(R.string.start)) { _, _ ->
-                val hoursText = input.text.toString()
-                if (hoursText.isNotEmpty()) {
-                    val hours = hoursText.toIntOrNull()
-                    if (hours != null && hours > 0) {
-                        startSmsScanForThisChat(hours)
+                val daysText = input.text.toString()
+                if (daysText.isNotEmpty()) {
+                    val days = daysText.toIntOrNull()
+                    if (days != null && days > 0) {
+                        // Long periods are expressed in days; convert to hours for the scanner.
+                        startSmsScanForThisChat(days * 24, rangeLabel = this.getString(R.string.lasthours_scan_days, days))
                     } else {
                         showToast(this.getString(R.string.insert_a_valid_number))
                     }
@@ -2669,20 +2817,49 @@ class ChatActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun startSmsScanForThisChat(hoursBack: Int, dummymessageid: Long = -1L, multipartMsgTimestamp: Long = 0, multipartcount: Int = 1) {
+    /** On opening a chat, quietly re-import any SMS of this contact the live receiver missed. */
+    private fun silentCatchUpThisChat() {
+        if (!::phoneNumber.isInitialized) return
+        Thread {
+            safeRun(TAG, this@ChatActivity) {
+                val result = SmsScanner(this@ChatActivity).scanMissingSmsForContact(phoneNumber, SmsScanner.CATCHUP_HOURS)
+                if (result.processed > 0) runOnUiThread {
+                    if (!isFinishing && !isDestroyed) loadMessages()
+                }
+            }
+        }.start()
+    }
+
+    private fun startSmsScanForThisChat(hoursBack: Int, dummymessageid: Long = -1L, multipartMsgTimestamp: Long = 0, multipartcount: Int = 1, skipWarning: Boolean = false, rangeLabel: String? = null) {
         if (!::phoneNumber.isInitialized) {
             LogUtils.e(this, "ChatActivity", "❌ phoneNumber not initialized")
             showToast(this.getString(R.string.error_chat_invalid))
             return
         }
 
+        // A deep manual scan can re-surface received SMS deleted from NooK+ more than 48h ago
+        // (tombstones beyond that window are pruned). Warn once before going further back.
+        if (hoursBack > SmsScanner.CATCHUP_HOURS && !skipWarning) {
+            AlertDialog.Builder(this)
+                .setTitle(getString(R.string.deep_scan_warning_title))
+                .setMessage(getString(R.string.deep_scan_warning_message))
+                .setPositiveButton(getString(R.string.start)) { _, _ ->
+                    startSmsScanForThisChat(hoursBack, dummymessageid, multipartMsgTimestamp, multipartcount, skipWarning = true, rangeLabel = rangeLabel)
+                }
+                .setNegativeButton(getString(R.string.cancel), null)
+                .show()
+            return
+        }
+
         val contactName = conversation?.contactName ?: phoneNumber
+        // Shown to the user in the same unit they picked (e.g. "3 days"); falls back to hours.
+        val label = rangeLabel ?: this.getString(R.string.lasthours_scan_hours, hoursBack)
         LogUtils.d(this, "ChatActivity",
             "🎯 Start scanning for: $contactName ($phoneNumber) - last $hoursBack hours")
 
         val progressDialog = AlertDialog.Builder(this)
             .setTitle(this.getString(R.string.scanning))
-            .setMessage(this.getString(R.string.scanning_sms_from_of_last_hours, contactName, hoursBack))
+            .setMessage("$contactName · $label")
             .setCancelable(false)
             .create()
 
@@ -2708,7 +2885,7 @@ class ChatActivity : AppCompatActivity() {
 
                 runOnUiThread {
                     progressDialog.dismiss()
-                    showResultsForThisChat(result, hoursBack, contactName)
+                    showResultsForThisChat(result, label, contactName)
                 }
             }
         }.start()
@@ -2716,7 +2893,7 @@ class ChatActivity : AppCompatActivity() {
 
     private fun showResultsForThisChat(
         result: SmsScanner.ScanResult,
-        hoursBack: Int,
+        rangeLabel: String,
         contactName: String
     ) {
         val builder = AlertDialog.Builder(this)
@@ -2744,9 +2921,7 @@ class ChatActivity : AppCompatActivity() {
             }
             else -> {
                 builder.setTitle(this.getString(R.string.scanning_sms_no_sms_found))
-                    .setMessage(
-                        this.getString(R.string.scanning_sms_no_missing_sms, contactName, hoursBack)
-                    )
+                    .setMessage("$contactName · $rangeLabel")
                     .setPositiveButton(this.getString(R.string.ok), null )
             }
         }
@@ -2769,6 +2944,8 @@ class ChatActivity : AppCompatActivity() {
         isChatForeground = true
         markAsRead()
         loadMessages()
+        EscortManager.getInstance(this).onScreen()
+        if (::escortBar.isInitialized) escortBar.show()
         startTransferBars()
         watchSeenMessages()
 
@@ -3046,7 +3223,25 @@ class ChatActivity : AppCompatActivity() {
         val statusText: String
         val backgroundColor: Int
 
+        val needsOwnNumber = isOwnNumberMissing && !prefs.pureSmsMode && signalingManager.isConfigured
+        val isElsewhere = !needsOwnNumber && !prefs.pureSmsMode && signalingManager.isOnOtherPhone(phoneNumber)
+        logisticsStatusLine.textSize = if (needsOwnNumber || isElsewhere) 14f else 8f      // these must be read
+        if (needsOwnNumber) logisticsStatusLine.setOnClickListener { askOwnNumber() }
+        else if (isElsewhere) logisticsStatusLine.setOnClickListener { restartRelayForCurrentChat() }
+        else {
+            logisticsStatusLine.setOnClickListener(null)
+            logisticsStatusLine.isClickable = false
+        }
+
         when {
+            needsOwnNumber -> {
+                statusText = getString(R.string.logistics_own_number)
+                backgroundColor = ContextCompat.getColor(this, getEncryptionBasedColor())
+            }
+            isElsewhere -> {
+                statusText = getString(R.string.logistics_other_phone)
+                backgroundColor = ContextCompat.getColor(this, getEncryptionBasedColor())
+            }
             // Pure SMS mode or WebSocket not available
             prefs.pureSmsMode || !signalingManager.isWebSocketAvailable() -> {
                 statusText = getString(R.string.logistics_sms)

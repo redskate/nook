@@ -54,6 +54,7 @@ class SeenReceipts(
         const val KEY_SENDER_ID = "tx_id"       // of a received message: its id on the phone of the sender
         const val KEY_TOLD = "seen_told"        // of a received message: already in the list of the seen ones
         const val KEY_SEEN = "seen"             // of a sent message: the partner has seen it
+        const val KEY_SEEN_TIME = "seen_time"    // of a sent message: local moment we learned it was read
 
         private const val MAX_WAITING = 300
         private const val MAX_AT_ONCE = 50
@@ -247,7 +248,8 @@ class SeenReceipts(
         override suspend fun markSeen(messageId: Long, conversationId: Long) {
             val entity = DatabaseManager.getInstance(context).database.chatMessageDao().findById(messageId) ?: return
             if (!entity.isOutgoing || entity.conversationId != conversationId) return
-            if (!DatabaseActor.getInstance(context).updateMessageMetadata(messageId, mapOf(KEY_SEEN to "true"))) return
+            if (!DatabaseActor.getInstance(context).updateMessageMetadata(messageId,
+                    mapOf(KEY_SEEN to "true", KEY_SEEN_TIME to System.currentTimeMillis().toString()))) return
             context.sendBroadcast(Intent("${Constants.mainpackage}.MESSAGE_SEEN")
                 .putExtra("message_id", messageId)
                 .setPackage(context.packageName))       // only for NooK

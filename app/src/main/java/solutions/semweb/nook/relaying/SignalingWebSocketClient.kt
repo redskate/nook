@@ -29,6 +29,7 @@ class SignalingWebSocketClient(
     private val roomId: String,
     private val deviceId: String,
     private val token: String,
+    private val takePlace: Boolean,                 // the user has just opened the chat on this phone
     private val onInRoom: () -> Unit,
     private val onPeersChanged: (Set<String>) -> Unit,
     private val onMessage: (WebSocketMessage) -> Unit,
@@ -39,6 +40,19 @@ class SignalingWebSocketClient(
 
     companion object {
         const val TAG = "SignalingWebSocket"
+
+        /** Answer of the relay: another phone of the same user is in this room */
+        const val OTHER_PHONE = "4001"
+
+        /**
+         * The end of the device id says on which side of the pair the phone is, without telling its number:
+         * two phones of the same user can be recognized, and are never partners.
+         */
+        fun deviceIdOnSide(deviceId: String, myPhone: String, peerPhone: String): String {
+            val mine = myPhone.filter { it.isDigit() }
+            val other = peerPhone.filter { it.isDigit() }
+            return "$deviceId~" + if (mine <= other) 1 else 2
+        }
 
         // Shared: every OkHttpClient has its own threads
         private val httpClient: OkHttpClient by lazy {
@@ -64,6 +78,10 @@ class SignalingWebSocketClient(
             default.createSocket(address, port, localAddress, localPort).noDelay()
     }
 
+    private val mySide = "~" + deviceId.substringAfterLast("~", "?")
+
+    private fun isOtherPhoneOfMine(id: String) = id != deviceId && id.endsWith(mySide)
+
     private val sessionId = UUID.randomUUID().toString().take(8)
     private val ended = AtomicBoolean(false)
 
@@ -84,7 +102,7 @@ class SignalingWebSocketClient(
 
     fun connect() {
         lastHeardAt = System.nanoTime()
-        val url = "${serverUrl.trimEnd('/')}/?room=$roomId&device=$deviceId&token=$token&session=$sessionId"
+        val url = "${serverUrl.trimEnd('/')}/?room=$roomId&device=$deviceId&token=$token&session=$sessionId" + if (takePlace) "&take=1" else ""
         val request = Request.Builder()
             .url(url)
             .header("User-Agent", "NooK-Android/2.0")
@@ -128,7 +146,7 @@ class SignalingWebSocketClient(
     }
 
     private fun setPeers(newPeers: Set<String>) {
-        val others = newPeers - deviceId
+        val others = newPeers.filterNot { it == deviceId || isOtherPhoneOfMine(it) }.toSet()
         val changed = synchronized(this) {
             val different = others != peers
             peers = others
@@ -167,7 +185,7 @@ class SignalingWebSocketClient(
                 "list_members" -> setPeers(json.optJSONArray("members").toStringSet())
                 "peer-left" -> setPeers(peers - from)
                 "error" -> LogUtils.e(TAG, "Server error: ${json.optString("message", "")}")
-                else -> {
+                else -> if (isOtherPhoneOfMine(from)) Unit else {
                     // Whoever writes in the room is in the room. The ping carries the id of the partner.
                     if (from.isNotEmpty()) setPeers(peers + from)
 
@@ -185,7 +203,29 @@ class SignalingWebSocketClient(
                             to = json.optString("to", ""),
                             payload = json.optString("text", ""),
                             senderDeviceId = from,
-                            timestamp = json.optLong("timestamp", System.currentTimeMillis())
+                            timestamp = json.optLong("timestamp", System.currentTimeMillis()),
+                            muid = json.optLong("muid", -1L)
+                        ))
+                    } else if (type == "retract") {
+                        onMessage(WebSocketMessage(
+                            type = type,
+                            from = json.optString("from", ""),
+                            to = json.optString("to", ""),
+                            senderDeviceId = from,
+                            timestamp = json.optLong("timestamp", System.currentTimeMillis()),
+                            muid = json.optLong("muid", -1L),
+                            fid = json.optString("fid", "").ifEmpty { null }
+                        ))
+                    } else if (type == "edit") {
+                        onMessage(WebSocketMessage(
+                            type = type,
+                            from = json.optString("from", ""),
+                            to = json.optString("to", ""),
+                            payload = json.optString("text", ""),
+                            senderDeviceId = from,
+                            timestamp = json.optLong("timestamp", System.currentTimeMillis()),
+                            muid = json.optLong("muid", -1L),
+                            fid = json.optString("fid", "").ifEmpty { null }
                         ))
                     }
                 }

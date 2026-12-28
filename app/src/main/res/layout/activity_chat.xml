@@ -105,6 +105,8 @@
 
     </LinearLayout>
 
+    <include layout="@layout/selection_bar" />
+
     <TextView
         android:id="@+id/logistics_status_line"
         android:layout_width="match_parent"
@@ -117,6 +119,8 @@
         android:textSize="8sp"
         android:textColor="@android:color/white"
         android:visibility="gone" />
+
+    <include layout="@layout/escort_bar" />
 
     <!-- SwipeRefreshLayout per gestura pull-to-refresh -->
     <androidx.swiperefreshlayout.widget.SwipeRefreshLayout

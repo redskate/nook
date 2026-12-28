@@ -45,6 +45,10 @@ class ReceivedFileOpener(
             ChatMessageView.isImageName(found.name) ->
                 ImageViewerActivity.open(context, ImageSource.of { found.file.input() })
             message.isAudio || type.startsWith("audio/") -> audio.play(message.message.id, found.file)
+            type == "application/pdf" ->
+                PdfViewerActivity.open(context, found.name, found.file)
+            MimeTypes.isTextLike(found.name) ->
+                TextViewerActivity.open(context, found.name, found.file)
             else -> {
                 askForOtherApp(message, found, type)
                 return@withFile         // not opened yet

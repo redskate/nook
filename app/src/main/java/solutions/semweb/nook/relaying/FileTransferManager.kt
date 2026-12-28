@@ -1,9 +1,12 @@
 package solutions.semweb.nook.relaying
 
+import kotlinx.coroutines.withTimeoutOrNull
+import solutions.semweb.nook.data.database.DatabaseActor
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Environment
 import android.provider.OpenableColumns
 import android.util.Base64
 import kotlinx.coroutines.CompletableDeferred
@@ -18,14 +21,15 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeout
-import kotlinx.coroutines.withTimeoutOrNull
 import solutions.semweb.nook.ChatConversation
 import solutions.semweb.nook.ChatMessage
+import solutions.semweb.nook.Constants
 import solutions.semweb.nook.LogUtils
 import solutions.semweb.nook.R
 import solutions.semweb.nook.SharedPreferencesManager
-import solutions.semweb.nook.chat.ChatManager
+import solutions.semweb.nook.chat.ChatFile
 import solutions.semweb.nook.chat.ChatMessageView
+import solutions.semweb.nook.chat.ChatManager
 import solutions.semweb.nook.chat.ImageSource
 import solutions.semweb.nook.chat.OwnRecordings
 import solutions.semweb.nook.chat.SecureFiles
@@ -33,7 +37,6 @@ import solutions.semweb.nook.chat.SentPhotos
 import solutions.semweb.nook.crypto.BaseXXXUtils
 import solutions.semweb.nook.crypto.EncryptionMapper
 import solutions.semweb.nook.crypto.SisaCrypto
-import solutions.semweb.nook.data.database.DatabaseActor
 import solutions.semweb.nook.safeRun
 import solutions.semweb.nook.safeRunSuspend
 import java.io.File
@@ -295,6 +298,39 @@ class FileTransferManager private constructor(private val context: Context) {
                         if (command == SeenReceipts.SEEN) seen.onSeen(fromPhone, conversation.id, payload)
                         else seen.onConfirmed(conversation.id, payload)
                     }
+                }
+
+                "OFFERX" -> {
+                    // Encrypted offer: name, size and comment are not readable by the relay.
+                    // payload == parts[2] is the privacy level (needed to undo the protection).
+                    val privacyLevel = payload.toIntOrNull() ?: 0
+                    val encMeta = parts.drop(3).joinToString("|")
+                    val conversation = chatManager?.getConversation(fromPhone)
+                    if (conversation == null) {
+                        LogUtils.w(context, TAG, "⚠️ OFFERX but no conversation for $fromPhone")
+                        return@safeRunSuspend
+                    }
+                    val metaPlain = try {
+                        String(decodeMetaWithPrivacy(encMeta, conversation, privacyLevel), Charsets.UTF_8)
+                    } catch (e: Exception) {
+                        LogUtils.e(context, TAG, "❌ Cannot read OFFERX meta: ${e.message}")
+                        return@safeRunSuspend
+                    }
+                    val m = metaPlain.split("|", limit = 4)
+                    if (m.size < 3) {
+                        LogUtils.w(context, TAG, "⚠️ Bad OFFERX meta: '$metaPlain'")
+                        return@safeRunSuspend
+                    }
+                    // Rebuild the plain offer locally (never sent anywhere) and reuse the
+                    // existing OFFER path, so there is a single place that opens a transfer.
+                    val legacy = buildString {
+                        append(FT_CTRL_PREFIX).append(transferId).append("|OFFER|")
+                        append(m[0]).append('|').append(m[1]).append('|').append(m[2])
+                        append('|').append(privacyLevel)
+                        val c = m.getOrElse(3) { "" }
+                        if (c.isNotEmpty()) append('|').append(c)
+                    }
+                    handleFTControlMessage(legacy, fromPhone)
                 }
 
                 "OFFER" -> {
@@ -989,7 +1025,7 @@ class FileTransferManager private constructor(private val context: Context) {
             if (cursor.moveToFirst()) {
                 val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
                 val sizeIndex = cursor.getColumnIndex(OpenableColumns.SIZE)
-                val name = if (nameIndex >= 0) cursor.getString(nameIndex) else "unknown"
+                val name = if (nameIndex >= 0) cursor.getString(nameIndex) ?: "unknown" else "unknown"
                 val size = if (sizeIndex >= 0) cursor.getLong(sizeIndex) else 0L
                 return FileInfo(name, size)
             }
@@ -1109,8 +1145,15 @@ class FileTransferManager private constructor(private val context: Context) {
                 photoKey = if (isImageFile(fileInfo.name)) {
                     safeRun(TAG, context, defaultValue = null) { SentPhotos.save(context, transferId, uri) }
                 } else null,
-                fileKey = if (ownRecording != null && !isImageFile(fileInfo.name)) {
-                    safeRun(TAG, context, defaultValue = null) { SecureFiles.store(context, transferId, ownRecording) }
+                // The sender keeps an encrypted copy of every non-image file it sends
+                // (documents included, not only recordings), so it can be reopened in NooK.
+                fileKey = if (!isImageFile(fileInfo.name)) {
+                    safeRun(TAG, context, defaultValue = null) {
+                        if (ownRecording != null) SecureFiles.store(context, transferId, ownRecording)
+                        else SecureFiles.store(context, transferId, fileInfo.size) {
+                            context.contentResolver.openInputStream(uri) ?: throw java.io.IOException("not readable")
+                        }
+                    }
                 } else null
             ) { messageId ->
                 SeenReceipts.getInstance(context).fileSent(transferId, messageId)
@@ -1215,11 +1258,20 @@ class FileTransferManager private constructor(private val context: Context) {
                 chunkAcks[transferId] = acceptDeferred
                 LogUtils.d(context, TAG, "📝 Stored acceptDeferred for $transferId")
 
-                val offerMsg = if (comment != null) {
-                    "$FT_CTRL_PREFIX$transferId|OFFER|${fileInfo.name}|${fileInfo.size}|$totalChunks|${privacyLevel.priority}|$comment"
-                } else {
-                    "$FT_CTRL_PREFIX$transferId|OFFER|${fileInfo.name}|${fileInfo.size}|$totalChunks|${privacyLevel.priority}"
+                // The relay must not see the file's name, size or comment.
+                // Pack them and protect them with the SAME scheme as the file itself,
+                // then send them as OFFERX. Only the privacy level stays in clear,
+                // because the receiver needs it to undo the protection.
+                val offerMeta = buildString {
+                    append(fileInfo.name).append('|')
+                    append(fileInfo.size).append('|')
+                    append(totalChunks).append('|')
+                    append(comment ?: "")
                 }
+                val encMeta = encodeChunkWithPrivacy(
+                    offerMeta.toByteArray(Charsets.UTF_8), conversation, privacyLevel)
+                val offerMsg =
+                    "$FT_CTRL_PREFIX$transferId|OFFERX|${privacyLevel.priority}|$encMeta"
 
                 if (sending.isCancelled) {
                     forgetCancelled(transferId)
@@ -1382,9 +1434,10 @@ class FileTransferManager private constructor(private val context: Context) {
      * @throws IOException if it cannot be read, or if there is no space
      */
     suspend fun keepForLater(
-        uri: Uri, conversation: ChatConversation, privacyLevel: FilePrivacyLevel, comment: String?, isAudio: Boolean
+        uri: Uri, conversation: ChatConversation, privacyLevel: FilePrivacyLevel, comment: String?, isAudio: Boolean,
+        betterName: String? = null
     ): Long {
-        val info = getFileInfo(uri)
+        val info = getFileInfo(uri).let { if (betterName == null) it else it.copy(name = betterName) }
         val open = { context.contentResolver.openInputStream(uri) ?: throw IOException("File not readable") }
         // Some apps do not tell the size
         val size = if (info.size > 0) info.size else open().use { stream ->
@@ -1399,16 +1452,37 @@ class FileTransferManager private constructor(private val context: Context) {
         }
         if (size <= 0L || size > MAX_FILE_SIZE) throw IOException("Size not allowed: $size")
 
+        val messageId = keep(info.name, size, open, previewOf(uri, info.name), conversation, privacyLevel, comment, isAudio)
+        OwnRecordings.find(context, uri, info.name)?.delete()
+        return messageId
+    }
+
+    /**
+     * The file of a message that is already in the chat, once more as a new message.
+     * @throws IOException if it cannot be read, or if there is no space
+     */
+    suspend fun keepCopyForLater(
+        file: ChatFile, name: String, conversation: ChatConversation, privacyLevel: FilePrivacyLevel, message: ChatMessageView
+    ): Long {
+        if (file.length <= 0L || file.length > MAX_FILE_SIZE) throw IOException("Size not allowed: ${file.length}")
+        return keep(name, file.length, { file.input() }, message.previewBase64, conversation, privacyLevel,
+            message.comment.takeIf { it.isNotEmpty() }, message.isAudio)
+    }
+
+    private suspend fun keep(
+        name: String, size: Long, open: () -> InputStream, preview: String?,
+        conversation: ChatConversation, privacyLevel: FilePrivacyLevel, comment: String?, isAudio: Boolean
+    ): Long {
         val fileId = newTransferId()
         val key = SecureFiles.store(context, fileId, size, open)
         val saved = CompletableDeferred<Long>()
         addSystemMessageToSenderChat(
-            fileName = info.name,
+            fileName = name,
             fileSize = size,
             conversation = conversation,
             comment = comment,
             transferId = fileId,
-            previewImageBase64 = previewOf(uri, info.name),
+            previewImageBase64 = preview,
             isAudio = isAudio,
             fileKey = key,
             more = mapOf(
@@ -1422,7 +1496,6 @@ class FileTransferManager private constructor(private val context: Context) {
             SecureFiles.delete(context, fileId)
             throw IOException("Message not saved")
         }
-        OwnRecordings.find(context, uri, info.name)?.delete()
         return messageId
     }
 
@@ -1436,9 +1509,10 @@ class FileTransferManager private constructor(private val context: Context) {
         val transferId = newTransferId()
         waitingTransfers[messageId] = transferId
         val isSent = AtomicBoolean(false)
-        // As for the other files: what comes from outside is not kept, photos and recordings are
+        // The sender now keeps a copy of every sent file (documents included), like photos;
+        // it is deleted together with the message, so nothing is removed here.
         val release = {
-            val isKept = message.isImage || message.isVideo || message.isAudio
+            val isKept = message.isFile
             if (isSent.get() && !isKept) SecureFiles.delete(context, message.fileId)
         }
 
@@ -1592,6 +1666,30 @@ class FileTransferManager private constructor(private val context: Context) {
     }
 
     // For RECEIVING
+
+    // Undo the protection applied to an OFFERX meta blob, using the chat's settings.
+    private fun decodeMetaWithPrivacy(
+        encMeta: String,
+        conversation: ChatConversation,
+        privacyLevel: Int
+    ): ByteArray {
+        val encoding = conversation.encoding
+        val encodingPassword = conversation.encodingPassword ?: ""
+        val base = EncryptionMapper.extractEncodingBase(encoding)
+        return when (privacyLevel) {
+            0 -> android.util.Base64.decode(encMeta, android.util.Base64.NO_WRAP)
+            1 -> BaseXXXUtils.decodeToBytes(encMeta, base, encodingPassword)
+            else -> SisaCrypto.decryptBytes(
+                context = context,
+                encodedData = encMeta,
+                encodingBase = base,
+                encodingPassword = encodingPassword,
+                encryptionScheme = conversation.encryptionScheme,
+                phoneNumber = conversation.phoneNumber,
+                timestamp = 0
+            )
+        }
+    }
 
     private fun decodeChunkWithPrivacy(
         encodedChunk: String,

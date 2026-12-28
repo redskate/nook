@@ -427,13 +427,6 @@ dependencies {
         because("Resolves conflict ListenableFuture btw profileinstaller and workmanager")
     }
 
-    // Tor/Orbot
-    implementation("info.guardianproject:tor-android:0.4.9.5")
-    implementation("info.guardianproject:jtorctl:0.4.5.7")
-
-    // WebRTC
-    implementation("io.github.webrtc-sdk:android:114.5735.02")
-
     // ============================================================
     // EMAIL SENDING (JavaMail)
     // ============================================================

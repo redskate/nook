@@ -15,7 +15,12 @@ data class WebSocketMessage(
     val payload: String? = null,
     val senderDeviceId: String? = null,
     val roomSize: Int? = null,
-    val timestamp: Long? = null
+    val timestamp: Long? = null,
+    // Sender's own message id (= its creation timestamp in ms). Travels with relay messages
+    // so the two peers share a stable id, used by "retract"/edit. -1 when absent.
+    val muid: Long = -1L,
+    // Shared file id, used to retract a document/voice/video message (both peers hold the same one).
+    val fid: String? = null
 )
 
 /**

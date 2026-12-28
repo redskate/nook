@@ -1,0 +1,16 @@
+[Unit]
+Description=NooK signaling relay
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=nook
+WorkingDirectory=/opt/nook/relay
+# The relay reads its .env from WorkingDirectory (python-dotenv). Keep .env here, never in git.
+ExecStart=/opt/nook/relay/venv/bin/python sigrelayserver.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

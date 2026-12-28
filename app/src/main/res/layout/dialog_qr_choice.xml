@@ -1,22 +1,37 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- One phone creates the key, the other one scans it. With big system fonts it scrolls. -->
+<!-- One phone creates the key, the other one scans it. Below: the key in use. With big system fonts it scrolls. -->
 <ScrollView xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
-    android:layout_height="wrap_content">
+    android:layout_height="wrap_content"
+    android:fadeScrollbars="false"
+    android:scrollbarSize="8dp"
+    android:scrollbarStyle="outsideOverlay"
+    android:scrollbarThumbVertical="@drawable/scrollbar_thumb"
+    android:scrollbarTrackVertical="@drawable/scrollbar_track"
+    android:scrollbars="vertical">
 
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:orientation="vertical"
         android:paddingStart="20dp"
-        android:paddingTop="24dp"
+        android:paddingTop="0dp"
         android:paddingEnd="20dp"
         android:paddingBottom="4dp">
+
+        <!-- Here and not as message of the dialog: text and buttons must scroll together -->
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/qr_key_choose_info"
+            android:textColor="?android:attr/textColorPrimary"
+            android:textSize="16sp" />
 
         <Button
             android:id="@+id/qr_choice_show"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:layout_marginTop="24dp"
             android:backgroundTint="@color/intensive_green"
             android:minHeight="56dp"
             android:text="@string/qr_key_show"
@@ -45,5 +60,38 @@
             android:text="@string/qr_key_choose_save"
             android:textColor="?android:attr/textColorPrimary"
             android:textSize="15sp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="1dp"
+                android:layout_marginTop="16dp"
+                android:layout_marginBottom="16dp"
+                android:background="?android:attr/listDivider" />
+
+            <Button
+                android:id="@+id/qr_choice_current"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:backgroundTint="@color/intensive_green"
+                android:minHeight="56dp"
+                android:text="@string/qr_key_current"
+                android:textAllCaps="false"
+                android:textColor="@android:color/white"
+                android:textSize="16sp"
+                android:padding="12dp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="8dp"
+                android:text="@string/qr_key_current_info"
+                android:textColor="?android:attr/textColorPrimary"
+                android:textSize="15sp" />
+        </LinearLayout>
     </LinearLayout>
 </ScrollView>

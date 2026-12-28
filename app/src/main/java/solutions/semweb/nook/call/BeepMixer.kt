@@ -15,9 +15,9 @@ class BeepMixer {
     companion object {
         private const val HIGH_HZ = 784.0               // G5 and C5: a fifth
         private const val LOW_HZ = 523.25
-        private const val TONE = AmrWb.SAMPLE_RATE * 140 / 1000
-        private const val GAP = AmrWb.SAMPLE_RATE * 40 / 1000
-        private const val FADE = AmrWb.SAMPLE_RATE * 20 / 1000
+        private const val TONE = VoicePacket.SAMPLE_RATE * 140 / 1000
+        private const val GAP = VoicePacket.SAMPLE_RATE * 40 / 1000
+        private const val FADE = VoicePacket.SAMPLE_RATE * 20 / 1000
         private const val LOUDNESS = 2_200.0            // of 32767: about like a normal voice
         private const val UNDER_VOICE = 0.3
         private const val PAUSE_FRAMES = 8              // 160 ms
@@ -32,7 +32,7 @@ class BeepMixer {
             for (i in 0 until TONE) {
                 val edge = minOf(i, TONE - 1 - i, FADE).toDouble() / FADE
                 val fade = 0.5 - 0.5 * cos(PI * edge)       // without it, it clicks
-                into[start + i] = LOUDNESS * fade * sin(2 * PI * hz * i / AmrWb.SAMPLE_RATE)
+                into[start + i] = LOUDNESS * fade * sin(2 * PI * hz * i / VoicePacket.SAMPLE_RATE)
             }
         }
 
@@ -67,7 +67,7 @@ class BeepMixer {
         }
 
         val beep = playing!!
-        val result = voice?.copyOf() ?: ShortArray(AmrWb.FRAME_SAMPLES)
+        val result = voice?.copyOf() ?: ShortArray(VoicePacket.FRAME_SAMPLES)
         val wanted = if (isPause) 1.0 else UNDER_VOICE
         val step = (wanted - volume) / result.size
         for (i in result.indices) {
