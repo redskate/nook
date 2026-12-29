@@ -23,14 +23,14 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import solutions.semweb.nook.MainActivity.Companion.showToast
 import solutions.semweb.nook.ChatConversation
 import solutions.semweb.nook.ChatMessage
 import solutions.semweb.nook.Constants
-import solutions.semweb.nook.MainActivity.Companion.showToast
 import solutions.semweb.nook.R
+import solutions.semweb.nook.relaying.IncomingProgress
 import solutions.semweb.nook.SharedPreferencesManager
 import solutions.semweb.nook.relaying.FileTransferManager
-import solutions.semweb.nook.relaying.IncomingProgress
 import solutions.semweb.nook.relaying.SeenReceipts
 import solutions.semweb.nook.safeRun
 import java.text.SimpleDateFormat
@@ -64,7 +64,10 @@ class ChatMessagesAdapter(
         private const val PAYLOAD_PROGRESS = "progress_update"
         private const val PAYLOAD_TRANSFER = "transfer_update"
         private const val PAYLOAD_AUDIO = "audio_update"
+        private const val PAYLOAD_SELECTION = "selection"
+        private const val SELECTED_COLOR = 0x554CAF50
         private const val RELAY_SIGN = "\uD83D\uDCE1 "
+        private const val MODIFIED_SIGN = "\u270F\uFE0F "   // ✏️ : a message (or its comment) was edited
         private const val EMOTICON_FONT_SIZE = 80f
 
         // Metadata flag: message received in a SiSa chat but not verified by SiSa
@@ -132,6 +135,9 @@ class ChatMessagesAdapter(
 
     override fun getItemCount(): Int = messages.size + (if (showContinuation) 1 else 0)
 
+    /** How many loaded messages are more recent than this one (used to hide retract/edit beyond the scan window). */
+    fun countNewer(message: ChatMessage): Int = messages.count { it.timestamp > message.timestamp }
+
     override fun getItemViewType(position: Int): Int =
         if (isContinuation(position)) TYPE_CONTINUATION else TYPE_MESSAGE
 
@@ -145,6 +151,10 @@ class ChatMessagesAdapter(
         messages = sorted(newMessages, prefs.msgSeq)
         countLoaded(newMessages.size)
         notifyDataSetChanged()
+        if (isSelecting) {
+            selected.retainAll(newMessages.map { it.id }.toSet())
+            onSelectionChanged()
+        }
     }
 
     fun addMessages(newMessages: List<ChatMessage>) = addMoreMessages(newMessages, prefs.msgSeq)
@@ -219,7 +229,10 @@ class ChatMessagesAdapter(
     /** The partner has seen it */
     fun showSeen(messageId: Long) {
         replaceMessage(messageId, PAYLOAD_RECEIPT) { message ->
-            message.copy(metadata = message.metadata.orEmpty() + (SeenReceipts.KEY_SEEN to "true"))
+            val md = message.metadata.orEmpty() + (SeenReceipts.KEY_SEEN to "true")
+            val full = if (md.containsKey(SeenReceipts.KEY_SEEN_TIME)) md
+                else md + (SeenReceipts.KEY_SEEN_TIME to System.currentTimeMillis().toString())
+            message.copy(metadata = full)
         }
     }
 
@@ -231,6 +244,72 @@ class ChatMessagesAdapter(
     }
 
     fun messageAt(position: Int): ChatMessage? = messages.getOrNull(position - firstMessagePosition)
+
+    // ========== SELECTION (see MessageSelection) ==========
+
+    private val selected = HashSet<Long>()
+
+    var isSelecting = false
+        private set
+
+    var onSelectionChanged: () -> Unit = {}
+
+    /** From the oldest to the newest */
+    val selectedMessages: List<ChatMessage>
+        get() = messages.filter { it.id in selected }.sortedWith(compareBy({ it.timestamp }, { it.id }))
+
+    val isAllSelected: Boolean get() = messages.isNotEmpty() && messages.all { it.id in selected }
+
+    fun startSelection(messageId: Long) {
+        isSelecting = true
+        selected.clear()
+        selected.add(messageId)
+        showSelection()
+    }
+
+    fun endSelection() {
+        isSelecting = false
+        selected.clear()
+        showSelection()
+    }
+
+    fun toggle(messageId: Long) {
+        if (!selected.remove(messageId)) selected.add(messageId)
+        val index = messages.indexOfFirst { it.id == messageId }
+        if (index >= 0) notifyItemChanged(index + firstMessagePosition, PAYLOAD_SELECTION)
+        onSelectionChanged()
+    }
+
+    /** All the messages that are in the list now, or none */
+    fun selectAll(all: Boolean) {
+        selected.clear()
+        if (all) messages.mapTo(selected) { it.id }
+        showSelection()
+    }
+
+    private fun showSelection() {
+        notifyItemRangeChanged(firstMessagePosition, messages.size, PAYLOAD_SELECTION)
+        onSelectionChanged()
+    }
+
+    /** The row is reused: also the normal state must be written */
+    private fun bindSelection(row: View, message: ChatMessage?) {
+        if (!isSelecting || message == null) {
+            row.background = null
+            row.foreground = null
+            return
+        }
+        val isSelected = message.id in selected
+        row.setBackgroundColor(if (isSelected) SELECTED_COLOR else android.graphics.Color.TRANSPARENT)
+        val mark = ContextCompat.getDrawable(context, if (isSelected) R.drawable.selection_on else R.drawable.selection_off)
+        // On the side that the bubble leaves free
+        row.foreground = android.graphics.drawable.LayerDrawable(arrayOf(mark)).apply {
+            val side = if (message.isOutgoing) android.view.Gravity.START else android.view.Gravity.END
+            setLayerGravity(0, side or android.view.Gravity.CENTER_VERTICAL)
+            val margin = (12 * context.resources.displayMetrics.density).toInt()
+            setLayerInsetRelative(0, margin, 0, margin, 0)
+        }
+    }
 
     // ========== SETTINGS ==========
 
@@ -313,6 +392,8 @@ class ChatMessagesAdapter(
                 val message = messages.getOrNull(position - firstMessagePosition)?.let { ChatMessageView(it) }
                 if (message != null) bindAudioState(holder.bubble(BubbleStyle.of(message)), message)
             }
+        } else if (holder is MessageViewHolder && payloads.isNotEmpty() && payloads.all { it == PAYLOAD_SELECTION }) {
+            bindSelection(holder.itemView, messages.getOrNull(position - firstMessagePosition))
         } else {
             onBindViewHolder(holder, position)
         }
@@ -386,12 +467,13 @@ class ChatMessagesAdapter(
     private fun bindMessage(holder: MessageViewHolder, position: Int) {
         safeRun(TAG, context) {
             val stored = messages.getOrNull(position - firstMessagePosition)
+            bindSelection(holder.itemView, stored)
             if (stored == null) {
                 holder.hideAll()
                 return@safeRun
             }
             val message = ChatMessageView(stored)
-            if (message.call != null) {
+            if (message.isLine) {
                 holder.hideAll()
                 bindCall(holder.callLine, message)
                 return@safeRun
@@ -410,8 +492,7 @@ class ChatMessagesAdapter(
     }
 
     private fun bindCall(view: TextView, message: ChatMessageView) {
-        val sign = if (message.call?.isMissed == true) "📵" else "📞"
-        view.text = "$sign ${message.message.text} · ${formatTimestamp(message.message.timestamp)}"
+        view.text = "${message.sign} ${message.message.text} · ${formatTimestamp(message.message.timestamp)}"
         view.textSize = regularFontSize
         view.visibility = View.VISIBLE
         view.setOnLongClickListener { onMessageLongClick(message.message); true }
@@ -448,9 +529,13 @@ class ChatMessagesAdapter(
                     context.getString(R.string.file_incomplete_details, message.missingChunks, message.totalChunks)
             message.transferStatus == "transferring" ->
                 withoutProgress(text) + " [${message.transferProgress}%]"
-            // A file sent without comment has no text: say at least which file it is
-            message.isFile && message.isOutgoing && text.isBlank() ->
-                "📄 ${message.fileName}" + if (message.fileSize > 0) " (${formatSize(message.fileSize)})" else ""
+            // A file we sent: always show which file it is (otherwise a document with a
+            // comment showed only the comment), and add the comment underneath if there is one.
+            message.isFile && message.isOutgoing -> {
+                val head = "📄 ${message.fileName}" +
+                    if (message.fileSize > 0) " (${formatSize(message.fileSize)})" else ""
+                if (message.comment.isBlank()) head else head + "\n\n" + message.comment
+            }
             message.isFile -> ChatMessageView.hideFileId(text)
             else -> text
         }
@@ -470,7 +555,7 @@ class ChatMessagesAdapter(
             bubble.removeFrame()
         }
 
-        view.setOnClickListener { if (!message.isOutgoing) files.open(message) }
+        view.setOnClickListener { if (!message.isOutgoing || message.isFile) files.open(message) }
         view.setOnLongClickListener { onMessageLongClick(message.message); true }
     }
 
@@ -638,13 +723,15 @@ class ChatMessagesAdapter(
         // Seen implies deciphered, and deciphered implies arrived: green, blue, orange
         val isSeen = message.isSeen && prefs.tellSeen && bubble.receiptSeen != null
         val hasReceipt = (message.receipt != null || isSeen) && bubble.receiptStatus != null
-        if (message.isRelay || hasReceipt) bubble.footer?.visibility = View.VISIBLE
-        if (message.isRelay) bubble.logistics?.setTextOrHide(RELAY_SIGN)
+        val edited = message.message.metadata?.get("ed") == "1"
+        if (message.isRelay || hasReceipt || edited) bubble.footer?.visibility = View.VISIBLE
+        if (message.isRelay) bubble.logistics?.setTextOrHide(if (edited) RELAY_SIGN + MODIFIED_SIGN else RELAY_SIGN)
+        else if (edited) bubble.logistics?.setTextOrHide(MODIFIED_SIGN)
         if (!hasReceipt) return
 
         bubble.receiptArrived?.visibility = View.VISIBLE
         bubble.receiptArrived?.setImageResource(R.drawable.ic_check_green)
-        if (message.receipt != null) message.receiptTime?.let { bubble.receiptTime?.setTextOrHide(formatShortTime(it)) }
+        receiptDateText(message)?.let { bubble.receiptTime?.setTextOrHide(it) }
         if (isSeen) bubble.receiptSeen?.visibility = View.VISIBLE
         val icon = when {
             isSeen || message.receipt == "OK" -> R.drawable.ic_check_blue
@@ -727,6 +814,25 @@ class ChatMessagesAdapter(
     }
 
 
+
+    /**
+     * Date shown next to the receipt checks:
+     *  - decryption/arrival date alone, until the partner has read the message;
+     *  - once read, the read date alone if within 5 minutes of the decryption date,
+     *    otherwise BOTH ("decryption → read"), since they differ enough to be worth seeing.
+     * The read moment is when this phone learned the message had been read (local clock).
+     */
+    private fun receiptDateText(message: ChatMessageView): String? {
+        val dec = message.receiptTime
+        val seen = message.seenTime
+        return when {
+            seen != null && dec != null && (seen - dec).let { if (it < 0) -it else it } > 5 * 60_000L ->
+                "${formatShortTime(dec)} → ${formatShortTime(seen)}"
+            seen != null -> formatShortTime(seen)
+            message.receipt != null && dec != null -> formatShortTime(dec)
+            else -> null
+        }
+    }
 
     private fun formatShortTime(timestamp: Long): String {
         val date = Date(timestamp)

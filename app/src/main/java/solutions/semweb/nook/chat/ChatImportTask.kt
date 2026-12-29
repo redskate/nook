@@ -1,366 +1,221 @@
 package solutions.semweb.nook.chat
 
 import android.content.Context
-import android.net.Uri
 import com.google.gson.Gson
+import com.google.gson.JsonParseException
+import kotlinx.coroutines.runBlocking
 import solutions.semweb.nook.ChatConversation
 import solutions.semweb.nook.ChatMessage
-import solutions.semweb.nook.Constants
-import solutions.semweb.nook.LogUtils
-import solutions.semweb.nook.MainActivity
-import solutions.semweb.nook.R
-import solutions.semweb.nook.safeRun
-import java.io.File
-import java.io.FileOutputStream
+import solutions.semweb.nook.PhoneUtils
+import solutions.semweb.nook.SharedPreferencesManager
+import solutions.semweb.nook.data.database.DatabaseActor
+import solutions.semweb.nook.relaying.SeenReceipts
+import java.io.FilterInputStream
+import java.io.IOException
 import java.io.InputStream
-import java.nio.charset.StandardCharsets
-import java.security.MessageDigest
-import java.util.zip.ZipEntry
+import java.util.UUID
 import java.util.zip.ZipInputStream
-import javax.crypto.Cipher
-import javax.crypto.CipherInputStream
-import javax.crypto.spec.IvParameterSpec
-import javax.crypto.spec.SecretKeySpec
 import kotlin.math.abs
 
-class ChatImportTask(
-    private val context: Context,
-    private val fileUri: Uri,
-    private val filePath: String,
-    private val password: String?, // null = no encryption, !null = decrypt with password
-    private val onImportComplete: (Boolean, String?, Int?) -> Unit // (success, errorMessage, messageCount)
-) {
-
-    companion object {
-        private const val TAG = "ChatImportTask"
-    }
-
-    fun execute() {
-        Thread {
-            safeRun(TAG, context, onError = { e ->
-                val errorMsg = e.localizedMessage ?: context.getString(R.string.import_failed)
-                MainActivity.showToast("${context.getString(R.string.import_failed)}: $errorMsg")
-                onImportComplete(false, errorMsg, null)
-            }) {
-                LogUtils.d(context, TAG, "🔧 Start importing car for: $filePath")
-
-                val inputFile = File(filePath)
-                if (!inputFile.exists()) {
-                    MainActivity.showToast(context.getString(R.string.file_not_found))
-                    onImportComplete(false, context.getString(R.string.file_not_found), null)
-                    return@safeRun
-                }
-
-                val fileName = inputFile.name
-                val isEncrypted = fileName.endsWith(".nook")
-                val isZip = fileName.endsWith(".zip")
-
-                if (!isEncrypted && !isZip) {
-                    MainActivity.showToast(context.getString(R.string.import_invalid_file_format))
-                    onImportComplete(false, context.getString(R.string.import_invalid_file_format), null)
-                    return@safeRun
-                }
-
-                if (isEncrypted && (password == null || password.length < 16)) {
-                    MainActivity.showToast(context.getString(R.string.import_password_required))
-                    onImportComplete(false, context.getString(R.string.import_password_required), null)
-                    return@safeRun
-                }
-
-                val tempDir = createTempDirectory()
-                if (tempDir == null) {
-                    MainActivity.showToast(context.getString(R.string.import_error_temp_folder))
-                    onImportComplete(false, context.getString(R.string.import_error_temp_folder), null)
-                    return@safeRun
-                }
-
-                val extractedSuccess = if (isEncrypted) {
-                    val inputStream = context.contentResolver.openInputStream(fileUri)
-                    if (inputStream == null) {
-                        LogUtils.e(context, TAG, "❌ Impossibile aprire input stream")
-                        false
-                    } else {
-                        decryptAndDecompressFromStream(inputStream, password!!, tempDir)
-                    }
-                } else {
-                    val inputStream = context.contentResolver.openInputStream(fileUri)
-                    if (inputStream == null) {
-                        LogUtils.e(context, TAG, "❌ Impossibile aprire input stream")
-                        false
-                    } else {
-                        decompressZipFromStream(inputStream, tempDir)
-                    }
-                }
-
-                if (!extractedSuccess) {
-                    MainActivity.showToast(context.getString(R.string.import_decompression_failed))
-                    onImportComplete(false, context.getString(R.string.import_decompression_failed), null)
-                    deleteDirectory(tempDir)
-                    return@safeRun
-                }
-
-                val jsonFile = findJsonFile(tempDir)
-                if (jsonFile == null) {
-                    MainActivity.showToast(context.getString(R.string.import_no_json_found))
-                    onImportComplete(false, context.getString(R.string.import_no_json_found), null)
-                    deleteDirectory(tempDir)
-                    return@safeRun
-                }
-
-                val exportData = readAndParseJson(jsonFile)
-                if (exportData == null) {
-                    MainActivity.showToast(context.getString(R.string.import_invalid_json))
-                    onImportComplete(false, context.getString(R.string.import_invalid_json), null)
-                    deleteDirectory(tempDir)
-                    return@safeRun
-                }
-
-                val importedCount = importMessages(exportData)
-
-                deleteDirectory(tempDir)
-
-                if (importedCount > 0) {
-                    LogUtils.d(context, TAG, "✅ Importazione completata: $importedCount messaggi importati")
-                    MainActivity.showToast(context.getString(R.string.import_success, importedCount))
-                    onImportComplete(true, null, importedCount)
-                } else {
-                    MainActivity.showToast(context.getString(R.string.import_no_messages_imported))
-                    onImportComplete(false, context.getString(R.string.import_no_messages_imported), 0)
-                }
-            }
-        }.start()
-    }
-
-    private fun decryptAndDecompressFromStream(
-        inputStream: InputStream,
-        password: String,
-        outputDir: File
-    ): Boolean {
-        return safeRun(TAG, context, defaultValue = false) {
-            LogUtils.d(context, TAG, "🔓 Decrypting from file in main memory")
-
-            val keySpec = SecretKeySpec(
-                MessageDigest.getInstance("SHA-256").digest(password.toByteArray(StandardCharsets.UTF_8)),
-                "AES"
-            )
-
-            val cipher = Cipher.getInstance("AES/CBC/PKCS5Padding")
-
-            val iv = ByteArray(16)
-            inputStream.read(iv)
-
-            cipher.init(Cipher.DECRYPT_MODE, keySpec, IvParameterSpec(iv))
-
-            val cis = CipherInputStream(inputStream, cipher)
-            val success = decompressZipFromStream(cis, outputDir)
-
-            cis.close()
-            success
-        }.also {
-            safeRun(TAG, context) {
-                inputStream.close()
-            }
-        }
-    }
-
-    private fun decompressZipFromStream(inputStream: InputStream, outputDir: File): Boolean {
-        return safeRun(TAG, context, defaultValue = false) {
-            LogUtils.d(context, TAG, "📦 Decompressing ZIP from stream")
-
-            ZipInputStream(inputStream).use { zis ->
-                var entry: ZipEntry?
-                val buffer = ByteArray(8192)
-
-                while (zis.nextEntry.also { entry = it } != null) {
-                    val entryName = entry!!.name
-                    val outputFile = File(outputDir, entryName)
-
-                    if (entryName.contains("/")) {
-                        outputFile.parentFile?.mkdirs()
-                    }
-
-                    FileOutputStream(outputFile).use { fos ->
-                        var length: Int
-                        while (zis.read(buffer).also { length = it } > 0) {
-                            fos.write(buffer, 0, length)
-                        }
-                    }
-
-                    zis.closeEntry()
-                }
-            }
-
-            LogUtils.d(context, TAG, "✅ File unzipped")
-            true
-        }
-    }
-
-    private fun createTempDirectory(): File? {
-        return safeRun(TAG, context, defaultValue = null) {
-            val tempDir = File(context.cacheDir, "import_${System.currentTimeMillis()}")
-            if (tempDir.exists()) {
-                tempDir.deleteRecursively()
-            }
-            if (tempDir.mkdirs()) {
-                tempDir
-            } else {
-                null
-            }
-        }
-    }
-
-    private fun findJsonFile(directory: File): File? {
-        return safeRun(TAG, context, defaultValue = null) {
-            val files = directory.listFiles { file ->
-                file.isFile && (file.name.equals("chat.json", ignoreCase = true) ||
-                        file.name.endsWith(".json", ignoreCase = true))
-            }
-            files?.firstOrNull()
-        }
-    }
-
-    private fun readAndParseJson(jsonFile: File): ChatExportData? {
-        return safeRun(TAG, context, defaultValue = null) {
-            val jsonContent = jsonFile.readText(StandardCharsets.UTF_8)
-
-            val gson = Gson()
-            val exportData = gson.fromJson(jsonContent, ChatExportData::class.java)
-
-            if (exportData.version < 2) {
-                LogUtils.w(context, TAG, "⚠️ Old file version: ${exportData.version}")
-                MainActivity.showToast(context.getString(R.string.import_old_version_warning))
-            }
-
-            LogUtils.d(context, TAG,
-                "📊 JSON parsed: ${exportData.messages.size} messages, " +
-                        "Chat: ${exportData.contactName} (${exportData.phoneNumber}), " +
-                        "Version: ${exportData.version}")
-
-            exportData
-        }
-    }
-
-    private fun importMessages(exportData: ChatExportData): Int {
-        return safeRun(TAG, context, defaultValue = 0) {
-            val chatManager = ChatManager(context)
-            val messages = exportData.messages
-
-            LogUtils.d(context, TAG,
-                "💾 Importing ${messages.size} messages for chat: ${exportData.phoneNumber}")
-
-            var conversation = chatManager.getConversation(exportData.phoneNumber)
-
-            if (conversation == null) {
-                LogUtils.d(context, TAG, "➕ Create new conversazione: ${exportData.phoneNumber}")
-
-                chatManager.createNormalChat(
-                    phoneNumber = exportData.phoneNumber,
-                    contactName = exportData.contactName,
-                    encoding = Constants.DEFAULT_encoding
-                )
-                conversation = chatManager.getConversation(exportData.phoneNumber)
-                if (conversation != null) {
-                    val dummyMessage = ChatMessage(
-                        conversationId = conversation.id,
-                        text = context.getString(R.string.imported_chat),
-                        sender = exportData.phoneNumber,
-                        isYMessage = exportData.isYChat,
-                    )
-
-                    chatManager.addMessageInChat(dummyMessage, conversation)
-
-                    conversation = chatManager.getConversation(exportData.phoneNumber)
-
-                    if (conversation != null && exportData.contactName.isNotEmpty()) {
-                        chatManager.updateChatName(exportData.phoneNumber, exportData.contactName)
-                    }
-                }
-            }
-
-            var importedCount = 0
-            val existingMessages = chatManager.getAllMessagesForConversation(exportData.phoneNumber)
-
-            for (message in messages) {
-                val isDuplicate = existingMessages.any { existing ->
-                    existing.text == message.text &&
-                            abs(existing.timestamp - message.timestamp) < 1000
-                }
-
-                if (!isDuplicate) {
-                    val importMessage = message.copy(
-                        id = chatManager.generateMessageId()
-                    )
-                    if (conversation != null) {
-                        chatManager.addMessageInChat(importMessage, conversation, saveConversation = false)
-                        importedCount++
-                    }
-                    if (importedCount % 50 == 0) {
-                        LogUtils.d(context, TAG, "📥 Imported $importedCount messages...")
-                    }
-                }
-            }
-
-            chatManager.saveConversations(listOf(conversation) as List<ChatConversation>)
-
-            LogUtils.d(context, TAG,
-                "✅ Import completed: $importedCount new messages (${messages.size - importedCount} duplicates ignored)")
-
-            importedCount
-        }
-    }
-
-    private fun deleteDirectory(dir: File): Boolean {
-        return safeRun(TAG, context, defaultValue = false) {
-            dir.deleteRecursively()
-        }
-    }
-}
-
 /**
- * Interface to start import
+ * Puts the messages and the documents of a backup back into their chat. If the chat does not exist any more, it is
+ * made again. It can be repeated: what is already there is not doubled, and what is missing is completed.
  */
-object ChatImporter {
+class ChatImportTask(private val context: Context) {
 
-    private const val TAG = "ChatImporter"
-
-    fun requiresPassword(fileName: String): Boolean {
-        return fileName.endsWith(".nook", ignoreCase = true)
+    sealed class Result {
+        class Done(
+            val phoneNumber: String, val name: String,
+            val imported: Int, val alreadyThere: Int, val failed: Int,
+            val files: Int, val failedFiles: Int,
+            val isNewChat: Boolean, val key: Key
+        ) : Result()
+        object WrongPassword : Result()
+        object NotReadable : Result()
+        class NoSpace(val missingBytes: Long) : Result()
     }
 
-    fun isPasswordValidForFile(fileName: String, password: String?): Boolean {
-        return if (requiresPassword(fileName)) {
-            password != null && password.length >= 16
-        } else {
-            true
-        }
+    enum class Key {
+        /** The chat had none, and it came with the backup */
+        RESTORED,
+        /** The chat has the same one already */
+        SAME,
+        /** The chat has another one: it is not touched, the partner may have it too */
+        OTHER,
+        /** The backup has none */
+        NOT_IN_BACKUP
     }
 
-    fun getPasswordErrorMessage(fileName: String, password: String?, context: Context): String? {
-        return if (requiresPassword(fileName) && (password == null || password.length < 16)) {
-            context.getString(R.string.password_for_import_must_have_16)
-        } else {
-            null
-        }
-    }
-
-    fun importChat(
-        context: Context,
-        fileUri: Uri,
-        filePath: String,
-        password: String?,
-        callback: (Boolean, String?, Int?) -> Unit
-    ) {
-        safeRun(TAG, context, onError = { e ->
-            callback(false, e.localizedMessage, null)
-        }) {
-            val fileName = File(filePath).name
-
-            if (requiresPassword(fileName) && !isPasswordValidForFile(fileName, password)) {
-                callback(false, getPasswordErrorMessage(fileName, password, context), null)
-                return@safeRun
+    /**
+     * Not on the main thread. Closes the source.
+     * @param onProgress bytes of the documents: done, total
+     */
+    fun run(source: InputStream, password: String?, freeBytes: Long = Long.MAX_VALUE, onProgress: (Long, Long) -> Unit = { _, _ -> }): Result =
+        source.use {
+            try {
+                ChatBackup.open(source, password).use { zip -> restore(zip, freeBytes, onProgress) }
+            } catch (e: ChatBackup.WrongPassword) {
+                Result.WrongPassword
+            } catch (e: IOException) {
+                Result.NotReadable
+            } catch (e: IllegalArgumentException) {     // names in the ZIP that are not text
+                Result.NotReadable
             }
-
-            ChatImportTask(context, fileUri, filePath, password, callback).execute()
         }
+
+    private fun restore(zip: ZipInputStream, freeBytes: Long, onProgress: (Long, Long) -> Unit): Result {
+        while (true) {
+            val entry = zip.nextEntry ?: return Result.NotReadable
+            if (entry.name.equals(ChatBackup.JSON, ignoreCase = true)) break
+        }
+        val data = parse(ChatBackup.readText(zip)) ?: return Result.NotReadable
+        val phoneNumber = PhoneUtils.normalizePhoneNumber(data.phoneNumber)
+        val name = data.contactName ?: phoneNumber
+        val messages = data.messages.orEmpty().filterNotNull().mapNotNull { restorable(it) }.sortedBy { it.timestamp }
+
+        val chats = ChatManager(context)
+        val database = DatabaseActor.getInstance(context)
+        val before = chats.getConversation(phoneNumber)
+        val existing = if (before == null) emptyList() else chats.getAllMessagesForConversation(phoneNumber)
+        val known = existing.groupBy { it.isOutgoing to it.text }
+        fun findExisting(message: ChatMessage) =
+            known[message.isOutgoing to message.text].orEmpty().filter { abs(it.timestamp - message.timestamp) < 1000 }
+                .minByOrNull { abs(it.timestamp - message.timestamp) }
+
+        // Which documents are missing here
+        val byMessage = data.files.orEmpty().filterNotNull().filter { it.entry != null && it.name != null && it.size >= 0 }.associateBy { it.messageId }
+        val wanted = HashMap<String, Pair<ChatExportFile, Long?>>()      // entry -> document, and the message if it is already here
+        for (message in messages) {
+            val file = byMessage[message.id] ?: continue
+            val old = findExisting(message)
+            if (old == null || ReceivedFiles.find(context, ChatMessageView(old)) == null) wanted[file.entry] = file to old?.id
+        }
+        val total = wanted.values.sumOf { it.first.size }
+        if (total + SPARE_BYTES > freeBytes) return Result.NoSpace(total + SPARE_BYTES - freeBytes)
+
+        if (before == null) {
+            chats.createNormalChat(phoneNumber, name)
+            // Otherwise the new messages of the partner would be thrown away, as from a stranger
+            SharedPreferencesManager.getInstance(context).trust(phoneNumber, name)
+        }
+        val conversation = chats.getConversation(phoneNumber)
+            ?: return Result.Done(phoneNumber, name, 0, 0, messages.size, 0, wanted.size, false, Key.NOT_IN_BACKUP)
+
+        val newIds = HashMap<Long, Long>()              // id in the backup -> id here
+        var imported = 0
+        var alreadyThere = 0
+        for (message in messages) {
+            if (findExisting(message) != null) {
+                alreadyThere++
+                continue
+            }
+            val id = runBlocking { database.addMessageToConversation(phoneNumber, message.copy(id = 0, conversationId = conversation.id)) }
+            if (id > 0) {
+                imported++
+                newIds[message.id] = id
+            }
+        }
+
+        // Every message has counted as new and as the last one: they are neither
+        val last = (existing + messages).maxByOrNull { it.timestamp }
+        if (last != null) runBlocking {
+            chats.getConversation(phoneNumber)?.let {
+                database.saveChatConversation(it.copy(
+                    lastMessage = last.text, lastTimestamp = last.timestamp, unreadCount = before?.unreadCount ?: 0
+                ))
+            }
+        }
+
+        val key = restoreKey(data.key, conversation)
+        val files = restoreFiles(zip, database, wanted, newIds, total, onProgress)
+        return Result.Done(
+            phoneNumber, name, imported, alreadyThere, messages.size - imported - alreadyThere,
+            files, wanted.size - files, before == null, key
+        )
+    }
+
+    private fun restoreKey(key: ChatExportKey?, conversation: ChatConversation): Key {
+        if (key == null || !ChatKeys.isValid(key)) return Key.NOT_IN_BACKUP
+        val present = ChatKeys.of(context, conversation)
+        return when {
+            present == key -> Key.SAME
+            // Also if only a part of it is left: after deleting a chat its SiSa password is still on the phone
+            present == null -> { ChatKeys.save(context, conversation, key); Key.RESTORED }
+            else -> Key.OTHER
+        }
+    }
+
+    /** One after the other, each one encrypted again with a new key. If the backup is damaged, the first ones are saved. */
+    private fun restoreFiles(
+        zip: ZipInputStream, database: DatabaseActor, wanted: Map<String, Pair<ChatExportFile, Long?>>,
+        newIds: Map<Long, Long>, total: Long, onProgress: (Long, Long) -> Unit
+    ): Int {
+        var restored = 0
+        var done = 0L
+        try {
+            while (restored < wanted.size) {
+                val entry = zip.nextEntry ?: break
+                // Only names that the list knows: they are never used as names of files here
+                val (file, oldId) = wanted[entry.name] ?: continue
+                val messageId = oldId ?: newIds[file.messageId] ?: continue
+                val fileId = UUID.randomUUID().toString().replace("-", "")
+                val content = Counting(zip) { onProgress(done + it, total) }
+                val key = try {
+                    SecureFiles.store(context, fileId, file.size) { content }
+                } catch (e: IOException) {
+                    zip.closeEntry()                    // throws too if the whole backup is damaged
+                    continue
+                }
+                val isSaved = runBlocking {
+                    database.updateMessageMetadata(messageId, mapOf("file_id" to fileId, "file_key" to key, "file_name" to file.name))
+                }
+                if (isSaved) restored++ else SecureFiles.delete(context, fileId)
+                done += file.size
+            }
+        } catch (e: IOException) {
+            // damaged from here on
+        }
+        return restored
+    }
+
+    /** The end of a document is not the end of the backup: close() must not close it */
+    private class Counting(input: InputStream, private val onRead: (Long) -> Unit) : FilterInputStream(input) {
+        private var count = 0L
+        override fun read(buffer: ByteArray, offset: Int, size: Int): Int =
+            super.read(buffer, offset, size).also { if (it > 0) { count += it; onRead(count) } }
+        override fun close() = Unit
+    }
+
+    /** Gson fills also fields that cannot be null, so here everything can be null */
+    private class Data(val phoneNumber: String, val contactName: String?, val messages: List<ChatMessage?>?, val files: List<ChatExportFile?>?, val key: ChatExportKey?)
+    private class RawData(val phoneNumber: String?, val contactName: String?, val messages: List<ChatMessage?>?, val files: List<ChatExportFile?>?, val key: ChatExportKey?)
+
+    private fun parse(json: String): Data? = try {
+        Gson().fromJson(json, RawData::class.java)?.let { raw ->
+            raw.phoneNumber?.takeIf { it.any(Char::isDigit) && PhoneUtils.isPhoneNumber(it) }
+                ?.let { Data(it, raw.contactName?.takeIf(String::isNotBlank), raw.messages, raw.files, raw.key) }
+        }
+    } catch (e: JsonParseException) {
+        null
+    }
+
+    /** The message as it can live on: what was going on at the time of the backup is over */
+    @Suppress("SENSELESS_COMPARISON")
+    private fun restorable(message: ChatMessage): ChatMessage? {
+        if (message.text == null || message.sender == null) return null
+        val metadata = message.metadata
+        // A file that was arriving at that moment
+        if (metadata?.get("type") == "webrtc_pseudo" && metadata["status"] == "waiting") return null
+        return message.copy(metadata = metadata?.minus(NOT_RESTORED))
+    }
+
+    private companion object {
+        const val SPARE_BYTES = 50L * 1024 * 1024
+
+        /** No file waits for the partner any more, nobody is told again that a message has been seen, and paths are of the old phone */
+        val NOT_RESTORED = setOf(
+            ChatMessageView.KEY_WAITING, "progress", SeenReceipts.KEY_SENDER_ID,
+            "file_key", "photo_key", "file_path", "audio_path", "preview_path"
+        )
     }
 }

@@ -252,6 +252,7 @@ class TrustedContactsActivity : BaseActivity() {
                         DatabaseActor.getInstance(this@TrustedContactsActivity)
                             .saveTrustedContact(contact)
                     }
+                    prefs.reloadTrustedContacts()
 
                     // Verify immediately after save
                     val savedContacts = withContext(Dispatchers.IO) {

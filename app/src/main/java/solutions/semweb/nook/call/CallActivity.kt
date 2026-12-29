@@ -30,6 +30,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import solutions.semweb.nook.AppLockManager
 import solutions.semweb.nook.BaseActivity
+import solutions.semweb.nook.BuildConfig
 import solutions.semweb.nook.R
 import solutions.semweb.nook.chat.ChatActivity
 import solutions.semweb.nook.chat.ChatManager
@@ -71,6 +72,9 @@ class CallActivity : BaseActivity() {
         findViewById<ImageButton>(R.id.call_hang_up).setOnClickListener { calls.hangUp() }
         findViewById<ImageButton>(R.id.call_mute).setOnClickListener { calls.toggleMute() }
         findViewById<ImageButton>(R.id.call_speaker).setOnClickListener { calls.toggleSpeaker() }
+        findViewById<ImageButton>(R.id.call_record).setOnClickListener {
+            if (!calls.toggleRecording()) Toast.makeText(this, R.string.call_record_old_partner, Toast.LENGTH_LONG).show()
+        }
         findViewById<View>(R.id.call_choice_redial).setOnClickListener {
             if (calls.state.value.later > 0) startLater() else askRedial()
         }
@@ -78,6 +82,19 @@ class CallActivity : BaseActivity() {
             findViewById<View>(id).setOnClickListener { calls.askLater(minutes) }
         }
         findViewById<View>(R.id.call_choice_write).setOnClickListener { writeMessage() }
+        // Hidden also in the DEBUG version, until the coloured strip is pressed for long
+        if (BuildConfig.DEBUG) findViewById<View>(R.id.call_quality).apply {
+            setOnLongClickListener {
+                calls.slowNetwork.toggle()
+                showStatus(calls.state.value)
+                true
+            }
+            setOnClickListener {
+                if (calls.slowNetwork.isTesting) calls.slowNetwork.next()
+                showStatus(calls.state.value)
+            }
+        }
+        findViewById<View>(R.id.call_voice_message).setOnClickListener { sendVoiceMessage() }
         findViewById<View>(R.id.call_choice_close).setOnClickListener { calls.endSeen() }
 
         val power = getSystemService(POWER_SERVICE) as PowerManager
@@ -176,6 +193,17 @@ class CallActivity : BaseActivity() {
         finish()
     }
 
+    /** Better a message that arrives complete than a call that nobody understands */
+    private fun sendVoiceMessage() {
+        val phone = calls.state.value.phone
+        calls.hangUp()
+        startActivity(Intent(this, ChatActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            .putExtra("phone_number", phone)
+            .putExtra(ChatActivity.EXTRA_VOICE, true))
+        finish()
+    }
+
     private fun answer() {
         if (calls.state.value.away) {
             calls.present()
@@ -225,11 +253,14 @@ class CallActivity : BaseActivity() {
         findViewById<TextView>(R.id.call_choice_redial).text =
             if (isLater) resources.getQuantityString(R.plurals.later_button, state.later, state.later)
             else getString(R.string.redial_button)
+        setVisible(R.id.call_voice_message, talking && !state.away && state.isHopeless)
         setVisible(R.id.call_later_box, state.phase == CallPhase.RINGING)
         setVisible(R.id.call_answer_box, state.phase == CallPhase.RINGING || state.away && talking)
         setVisible(R.id.call_hang_up_box, state.phase != CallPhase.ENDED)
         setVisible(R.id.call_mute_box, talking && !state.away)
         setVisible(R.id.call_speaker_box, talking && !state.away)
+        setVisible(R.id.call_record_box, talking && !state.away)
+        findViewById<View>(R.id.call_record).isActivated = state.recording
         findViewById<TextView>(R.id.call_hang_up_label).setText(
             if (state.phase == CallPhase.RINGING) R.string.call_reject else R.string.call_hang_up)
         findViewById<View>(R.id.call_mute).isActivated = state.muted
@@ -250,10 +281,16 @@ class CallActivity : BaseActivity() {
             CallPhase.ACTIVE -> {
                 val seconds = (CallEngine.now() - state.activeSince) / 1_000
                 val time = String.format(Locale.ROOT, "%02d:%02d", seconds / 60, seconds % 60)
+                val recording = when {
+                    state.recording && state.partnerRecording -> R.string.call_recording_both
+                    state.recording -> R.string.call_recording
+                    state.partnerRecording -> R.string.call_recording_partner
+                    else -> null
+                }?.let { "\n" + getString(it) }.orEmpty()
                 when {
                     state.away -> getString(R.string.redial_answered)
                     state.partnerAway -> "$time\n${getString(R.string.redial_partner_away)}"
-                    else -> time
+                    else -> time + recording
                 }
             }
             CallPhase.ENDED ->
@@ -278,12 +315,13 @@ class CallActivity : BaseActivity() {
             Quality.GOOD -> {
                 background = 0xFF2E7D32.toInt()
                 textColor = Color.WHITE
-                view.text = getString(R.string.call_quality_good)
+                view.text = getString(if (state.voice == VoiceMode.NORMAL) R.string.call_quality_good else R.string.call_quality_saving)
             }
             Quality.WEAK -> {
                 background = 0xFFFFB300.toInt()
                 textColor = Color.BLACK
-                view.text = getString(if (own) R.string.call_quality_weak_own else R.string.call_quality_weak)
+                view.text = getString(if (own) R.string.call_quality_weak_own else R.string.call_quality_weak) +
+                    if (state.voice == VoiceMode.NORMAL) "" else "\n" + getString(R.string.call_voice_reduced)
             }
             Quality.INTERRUPTED -> {
                 background = 0xFFC62828.toInt()
@@ -293,6 +331,11 @@ class CallActivity : BaseActivity() {
                     if (own) R.string.call_quality_interrupted_own else R.string.call_quality_interrupted,
                     left.coerceAtLeast(0).toInt())
             }
+        }
+        if (BuildConfig.DEBUG && calls.slowNetwork.isTesting) {
+            val kilobits = calls.slowNetwork.kilobits
+            view.append("\n\n🧪 TEST: " + (if (kilobits == 0) "rete vera" else "rete finta $kilobits kbit/s") + " · ${state.voice}\n" +
+                calls.slowNetwork.measured().let { (rate, lost) -> "spedisco $rate kbit/s, persi $lost%" })
         }
         view.backgroundTintList = ColorStateList.valueOf(background)
         view.setTextColor(textColor)

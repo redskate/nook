@@ -14,8 +14,10 @@ import solutions.semweb.nook.ChatMessage
 import solutions.semweb.nook.Constants
 import solutions.semweb.nook.LogUtils
 import solutions.semweb.nook.PhoneUtils
+import solutions.semweb.nook.R
 import solutions.semweb.nook.SharedPreferencesManager
 import solutions.semweb.nook.chat.ChatManager
+import solutions.semweb.nook.chat.PositionText
 import solutions.semweb.nook.crypto.EncryptionChecker
 import solutions.semweb.nook.crypto.EncryptionMapper
 import solutions.semweb.nook.data.database.DatabaseActor
@@ -48,6 +50,13 @@ class SmsScanner(private val context: Context) {
     companion object {
         private val scanningLock = Any()
         private val isScanning = AtomicBoolean(false)
+        private val isCatchingUp = AtomicBoolean(false)
+        private const val FIRST_RUN_HOURS = 7 * 24
+        private const val MIN_CATCHUP_HOURS = 6
+        private const val MAX_CATCHUP_HOURS = 30 * 24
+        /** Fixed look-back for AUTOMATIC catch-up, and the tombstone horizon (2 days). */
+        const val CATCHUP_DAYS = 2
+        const val CATCHUP_HOURS = CATCHUP_DAYS * 24
         const val TAG = "SmsScanner"
     }
 
@@ -186,6 +195,46 @@ class SmsScanner(private val context: Context) {
     }
 
     /**
+     * Silent "catch-up": re-imports from the Android SMS database every trusted chat that the
+     * live receiver may have missed (process killed, Doze, multipart reassembly), from the
+     * watermark (prefs.lastSmsImportMillis) to now. Idempotent - the per-contact scan deduplicates
+     * against what is already in the chat - and advances the watermark on success, so each run is
+     * cheap. Safe to call from any trigger (a freshly received SMS, app resume). Only existing
+     * conversations are scanned, like the manual scan.
+     *
+     * The watermark is the backbone of "completeness": Android always stores every received SMS in
+     * its own database, so nothing is ever truly lost; this just re-imports, with no time limit,
+     * whatever did not make it into a chat yet.
+     */
+    fun catchUpAll(): Int {
+        if (!isCatchingUp.compareAndSet(false, true)) return 0
+        var newMessages = 0
+        try {
+            val now = System.currentTimeMillis()
+            // Automatic catch-up always looks back a fixed window (2 days).
+            val hoursBack = CATCHUP_HOURS
+            // Prune tombstones older than that window: a deleted SMS beyond it can never be
+            // re-imported automatically, so its tombstone is no longer needed (timestamp-only, no SMS read).
+            DeletedSmsTombstones.pruneOlderThan(context, now - CATCHUP_HOURS * 3_600_000L)
+            val phones = safeRun(TAG, context, defaultValue = emptyList<String>()) {
+                chatManager.getAllConversations().map { it.phoneNumber }.filter { shouldProcessSender(it) }
+            } ?: emptyList()
+            var ok = false
+            for (phone in phones) {
+                val r = scanMissingSmsForContact(phone, hoursBack)
+                when {
+                    r.error == null -> { ok = true; newMessages += r.processed }
+                    r.error?.contains("in progress") == true -> return newMessages  // a scan is running: next time
+                }
+            }
+            if (ok) prefs.lastSmsImportMillis = now
+        } finally {
+            isCatchingUp.set(false)
+        }
+        return newMessages
+    }
+
+    /**
      * Check whether SMS is from target contact
      */
     private fun isSmsFromTargetContact(sms: SmsData, targetPhoneNumber: String): Boolean {
@@ -223,7 +272,9 @@ class SmsScanner(private val context: Context) {
 
             if (conversation != null) {
                 // Check if this SMS is already in database (but skip dummy/progress messages)
-                val smsIsProcessed = isSmsAlreadyProcessed(sms, existingMessages)
+                // Also skip SMS the user has deleted on purpose, so the catch-up never resurrects them.
+                val smsIsProcessed = isSmsAlreadyProcessed(sms, existingMessages) ||
+                        DeletedSmsTombstones.contains(context, conversation.phoneNumber, sms.date)
 
                 if (!smsIsProcessed) {
                     LogUtils.d(context, "SmsScanner", "📨 Processing SMS from: ${sms.address}")
@@ -474,7 +525,7 @@ class SmsScanner(private val context: Context) {
             LogUtils.d(context, "SmsScanner",
                 "🔍 Checking for duplicates SMS: ${sms.id}, timestamp: ${sms.date}")
 
-            val normalizedSmsBody = sms.body.trim()
+            val normalizedSmsBody = PositionText.expand(sms.body, context.getString(R.string.i_am_here)).trim()
 
             val existing = existingMessages.find { message ->
                 // Skip dummy/progress messages when checking for duplicates

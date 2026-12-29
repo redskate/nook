@@ -1,5 +1,8 @@
 package solutions.semweb.nook
 
+import solutions.semweb.nook.relaying.SeenReceipts
+import solutions.semweb.nook.escort.EscortManager
+import solutions.semweb.nook.relaying.WaitingFiles
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.ActivityManager
@@ -25,7 +28,6 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.DocumentsContract
 import android.provider.MediaStore
-import android.provider.OpenableColumns
 import android.provider.Settings
 import android.text.Editable
 import android.text.InputType
@@ -64,30 +66,30 @@ import com.google.android.material.card.MaterialCardView
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.GlobalScope
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.runBlocking
 import solutions.semweb.nook.chat.ChatActivity
 import solutions.semweb.nook.chat.ChatConversationAdapter
+import solutions.semweb.nook.chat.ChatImportExportManager
 import solutions.semweb.nook.chat.ChatManager
 import solutions.semweb.nook.contacts.TrustedContactsActivity
+import solutions.semweb.nook.crypto.OwnNumber
+import solutions.semweb.nook.crypto.OwnNumberDialog
 import solutions.semweb.nook.crypto.AppCryptoManager
 import solutions.semweb.nook.crypto.CryptoManager
 import solutions.semweb.nook.crypto.DecryptionFailureMonitor
 import solutions.semweb.nook.crypto.EncryptionMapper
 import solutions.semweb.nook.data.database.DatabaseActor
-import solutions.semweb.nook.documents.DocumentsActivity
-import solutions.semweb.nook.documents.PublicFolder
 import solutions.semweb.nook.keyboards.KeyboardManagementActivity
 import solutions.semweb.nook.keyboards.KeyboardSafetyManager
 import solutions.semweb.nook.relaying.FileTransferManagerWRAPPER
-import solutions.semweb.nook.relaying.SeenReceipts
-import solutions.semweb.nook.relaying.WaitingFiles
 import solutions.semweb.nook.relaying.WebRTCFileTransferNotifier
+import solutions.semweb.nook.documents.DocumentsActivity
+import solutions.semweb.nook.documents.PublicFolder
 import solutions.semweb.nook.relaying.WebRTCIncomingFileListener
 import solutions.semweb.nook.sound.MainActivitySoundPicker
 import solutions.semweb.nook.sound.SoundManagement
 import java.io.File
-import java.io.FileOutputStream
 import java.lang.ref.WeakReference
 import java.net.HttpURLConnection
 import java.net.URL
@@ -151,31 +153,7 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
     private lateinit var soundManager: SoundManagement
     private lateinit var databaseActor: DatabaseActor
     private lateinit var appLockManager: AppLockManager
-    var currentImportDialog: AlertDialog? = null
-    var currentImportDialogHandler: ((Uri, String) -> Unit)? = null
     private lateinit var chatCard: MaterialCardView
-
-    val filePickerLauncher = registerForActivityResult(
-        ActivityResultContracts.StartActivityForResult()
-    ) { result ->
-        if (result.resultCode == RESULT_OK) {
-            val uri = result.data?.data
-            if (uri != null) {
-                safeRun(TAG, this, onError = { e ->
-                    LogUtils.e("MainActivity", "File path error", e)
-                    showToast(getString(R.string.import_file_path_error))
-                }) {
-                    val filePath = getRealPathFromURI(uri)
-                    if (filePath != null) {
-                        currentImportDialogHandler?.invoke(uri, filePath)
-                    } else {
-                        showToast(getString(R.string.import_file_path_error))
-                    }
-                }
-            }
-        }
-    }
-
 
     companion object {
 
@@ -1106,19 +1084,44 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
 
         }
     }
+    private var ownNumberLine: View? = null
+
+    private fun addOwnNumberLine(container: LinearLayout) {
+        ownNumberLine = layoutInflater.inflate(R.layout.own_number_line, container, false).also { line ->
+            line.findViewById<Button>(R.id.own_number_line_check).setOnClickListener {
+                OwnNumberDialog.show(this) { showOwnNumber() }
+            }
+            container.addView(line)
+        }
+        showOwnNumber()
+    }
+
+    private fun showOwnNumber() {
+        val line = ownNumberLine ?: return
+        safeRun(TAG, this) {
+            // The application and not the activity: here nobody must be asked for a permission
+            val number = CryptoManager.getOwnPhoneNumber(applicationContext)
+            line.findViewById<TextView>(R.id.own_number_line_text).text = when {
+                number.isEmpty() -> getString(R.string.own_number_unknown)
+                OwnNumber.isSpare(this) -> getString(R.string.own_number_spare, number)
+                else -> number
+            }
+        }
+    }
+
     private fun setupMyPhoneNumberField() {
         safeRun(TAG, this, onError = { e ->
             LogUtils.e("MAIN", "❌ Error in setupMyPhoneNumberField", e)
         }) {
-            // Allow myOwnTelephonNumber only in DEBUG mode
-            if (!BuildConfig.DEBUG) {
-                LogUtils.e("MAIN", "⚠️ my_phone_number_container not found")
-                return
-            }
-
             val myPhoneNumberContainer: LinearLayout = findViewById(R.id.my_phone_number_container)
             myPhoneNumberContainer.visibility = View.VISIBLE
             myPhoneNumberContainer.removeAllViews()
+
+            // A number can be typed only in DEBUG mode. Otherwise NooK shows it, and checks it with an SMS.
+            if (!BuildConfig.DEBUG) {
+                addOwnNumberLine(myPhoneNumberContainer)
+                return
+            }
 
             val label = TextView(this).apply {
                 text = getString(R.string.my_phone_number)
@@ -1175,6 +1178,7 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
 
             myPhoneNumberContainer?.addView(label)
             myPhoneNumberContainer?.addView(editText)
+            addOwnNumberLine(myPhoneNumberContainer)
 
             LogUtils.e("MAIN", "✅ My phone number field configured")
         }
@@ -1184,6 +1188,9 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
         val manageContactsBtn: Button = findViewById(R.id.manage_contacts_btn)
         val checkPermissionsBtn: Button = findViewById(R.id.check_permissions_btn)
         val manageKeyboardsBtn: Button = findViewById(R.id.manage_keyboards_btn)
+        findViewById<Button>(R.id.restore_chat_btn).setOnClickListener {
+            ChatImportExportManager(this).showImport(onDone = { loadChatConversations() })
+        }
         val searchContactsForChatsButton = findViewById<ImageView>(R.id.search_contacts_4_chats_button)
         val newChatButton = findViewById<ImageView>(R.id.new_chat_button)
         findViewById<ImageView>(R.id.documents_button).setOnClickListener {
@@ -1339,6 +1346,9 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
     private fun setupSettings() {
         settingsHeader.setOnClickListener {
             toggleSettingsVisibility()
+        }
+        findViewById<android.view.View>(R.id.custom_relay_button).setOnClickListener {
+            solutions.semweb.nook.relaying.CustomRelayDialog.show(this)
         }
         collapseSettings()
     }
@@ -1753,6 +1763,15 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
         weakInstance = WeakReference(this)
         prefsInstance = prefs
         WaitingFiles.getInstance(this).keepLines()
+        EscortManager.getInstance(this).onScreen()
+        showOwnNumber()
+
+        // Recover any SMS missed while NooK was not running (Doze, killed process, multipart)
+        Thread {
+            safeRun("MainActivity", this@MainActivity) {
+                solutions.semweb.nook.sms.SmsScanner(this@MainActivity).catchUpAll()
+            }
+        }.start()
 
         // DON'T auto-initialize file transfer on resume
         // Only refresh subscriptions if already initialized
@@ -2007,41 +2026,6 @@ class MainActivity : AppCompatActivity(), MainActivitySoundPicker {
 
             soundManager.handleSoundSelectionResult(uri, this)
             notificationSoundName.text = soundManager.updateSoundNameDisplay(prefs.notificationSoundUri)
-        }
-    }
-
-    private fun getRealPathFromURI(uri: Uri): String? {
-        return safeRun(
-            tag = TAG,
-            context = this,
-            defaultValue = null,  // ← Valore di default in caso di errore
-            onError = { e ->
-                LogUtils.e("MainActivity", "Errore getRealPathFromURI", e)
-            }
-        ) {
-            val contentResolver = contentResolver
-            val displayName: String? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                contentResolver.query(uri, null, null, null, null)?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        val nameIndex = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                        cursor.getString(nameIndex)
-                    } else {
-                        null
-                    }
-                }
-            } else {
-                uri.lastPathSegment?.substringAfterLast("/")
-            }
-
-            val fileName = displayName ?: "imported_file_${System.currentTimeMillis()}"
-            val tempFile = File(cacheDir, fileName)
-
-            contentResolver.openInputStream(uri)?.use { inputStream ->
-                FileOutputStream(tempFile).use { outputStream ->
-                    inputStream.copyTo(outputStream)
-                }
-                tempFile.absolutePath
-            }
         }
     }
 

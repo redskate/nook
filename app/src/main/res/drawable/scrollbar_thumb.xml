@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Always visible where a panel scrolls: with big system fonts one must see that there is more below -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="@color/intensive_green" />
+    <corners android:radius="4dp" />
+</shape>

@@ -40,7 +40,12 @@ data class CallState(
     val partnerAway: Boolean = false,     // the same on the other side
     val later: Int = 0,                   // rejected, but with the wish to be called again in so many minutes
     val ownNetworkWeak: Boolean = false,  // the problem is certainly on this side
-    val silentSince: Long = 0L            // while interrupted, like activeSince
+    val silentSince: Long = 0L,           // while interrupted, like activeSince
+    val voice: VoiceMode = VoiceMode.NORMAL,    // with a weak network the voice needs less
+    val isHopeless: Boolean = false,      // not even that is enough
+    val recording: Boolean = false,       // on this phone
+    val partnerRecording: Boolean = false,
+    val partnerShowsRecording: Boolean = false      // his NooK is new enough to show it
 )
 
 /** The way to the partner. The relay sees only what goes through here. */
@@ -61,6 +66,10 @@ interface CallAudio {
     fun setMuted(muted: Boolean)
     /** Nobody is at the phone: no sound goes out, and none comes out */
     fun setWaiting(waiting: Boolean)
+    /** From now on, as soon as possible */
+    fun setMode(mode: VoiceMode)
+    /** Null: nobody listens any more */
+    fun setTap(tap: CallTap?)
     /** The connection got better or worse */
     fun beep(better: Boolean)
     fun stop()
@@ -97,6 +106,11 @@ class CallEngine(
         private const val AWAY_TIMEOUT = 30_000L
         private const val LATER = "later:"
         private const val MAX_LATER = 24 * 60
+        private const val VOICE = "voice:"
+        private const val NARROW = "narrow"             // this phone understands VoiceMode.NARROW
+        private const val REPEAT_WISH = 15_000L
+        private const val SHOWS_RECORDING = "shows recording"
+        private const val RECORDING = "recording:"
 
         fun now(): Long = System.nanoTime() / 1_000_000
     }
@@ -107,6 +121,8 @@ class CallEngine(
         var proven = false                  // the partner knows the password
         @Volatile var audio: CallAudio? = null
         @Volatile var quality: CallQuality? = null
+        val saver = VoiceSaver()
+        var partnerShowsRecording = false
         var timer: Job? = null
     }
 
@@ -295,6 +311,15 @@ class CallEngine(
         _state.value = _state.value.copy(muted = muted)
     }
 
+    /** The partner sees it on his screen: without a sound, and without being asked. Null: the end. */
+    fun record(tap: CallTap?) = act {
+        val s = session ?: return@act
+        if (_state.value.phase != CallPhase.ACTIVE) return@act
+        s.audio?.setTap(tap)
+        _state.value = _state.value.copy(recording = tap != null)
+        sendSecret(s, RECORDING + if (tap != null) "1" else "0")
+    }
+
     /** Back to IDLE, after the end has been shown */
     fun clear() = act {
         if (session == null && _state.value.phase == CallPhase.ENDED) _state.value = CallState()
@@ -383,7 +408,18 @@ class CallEngine(
                     }
                     return@act
                 }
+                if (text.startsWith(VOICE)) {
+                    VoiceMode.of(text.removePrefix(VOICE).toIntOrNull())?.let { s.saver.partner(it, now()) }
+                    return@act
+                }
                 when (text) {
+                    NARROW -> s.saver.partnerKnowsNarrow = true
+                    SHOWS_RECORDING -> {
+                        s.partnerShowsRecording = true
+                        if (phase == CallPhase.ACTIVE) _state.value = _state.value.copy(partnerShowsRecording = true)
+                    }
+                    RECORDING + "1", RECORDING + "0" ->
+                        if (phase == CallPhase.ACTIVE) _state.value = _state.value.copy(partnerRecording = text.endsWith("1"))
                     "accept" -> if (!s.incoming && phase == CallPhase.CALLING) activate(s)
                     "wait" -> if (phase == CallPhase.ACTIVE) _state.value = _state.value.copy(partnerAway = true)
                     "here" -> if (phase == CallPhase.ACTIVE) _state.value = _state.value.copy(partnerAway = false)
@@ -452,7 +488,7 @@ class CallEngine(
         val s = session ?: return
         if (!s.agreed) return
         val packet = s.crypto.audioIn.open(sealed) ?: return
-        s.quality?.received(s.crypto.audioIn.lastNumber, now())
+        s.quality?.received(s.crypto.audioIn.lastNumber, now(), VoicePacket.millis(packet))
         val audio = s.audio
         if (audio != null) audio.play(packet)
         // "accept" was lost, but the partner is already talking: only he can make this audio
@@ -488,20 +524,27 @@ class CallEngine(
         val audio = newAudio()
         s.audio = audio
         val since = now()
-        _state.value = CallState(CallPhase.ACTIVE, s.phone, s.incoming, activeSince = since, away = away)
+        _state.value = CallState(CallPhase.ACTIVE, s.phone, s.incoming, activeSince = since, away = away,
+            partnerShowsRecording = s.partnerShowsRecording)
         if (away) {
             audio.setWaiting(true)
             sendSecret(s, "wait")
         }
+        sendSecret(s, NARROW)
+        sendSecret(s, SHOWS_RECORDING)
         audio.start(
             onPacket = { packet ->
-                if (session === s && !transport.sendAudio(s.crypto.audioOut.seal(packet))) quality.notSent(now())
+                if (session === s && !transport.sendAudio(s.crypto.audioOut.seal(packet))) quality.notSent(now(), VoicePacket.millis(packet))
             },
             onError = { if (session === s) audioFailed() }
         )
 
         s.timer = scope.launch {
             val beeps = BeepClock()
+            var toldWish = VoiceMode.NORMAL
+            var toldAt = 0L
+            var repeatedAt = now()
+            var mode = VoiceMode.NORMAL
             while (isActive) {
                 delay(500)
                 val time = now()
@@ -517,10 +560,31 @@ class CallEngine(
                     return@launch
                 }
                 val level = quality.check(time)
+                val wanted = s.saver.check(level, time)
+                if (wanted != mode) {
+                    mode = wanted
+                    log("Voice: $mode")
+                    audio.setMode(mode)
+                }
+                // In case something was lost
+                if (time - repeatedAt > REPEAT_WISH) {
+                    repeatedAt = time
+                    sendSecret(s, SHOWS_RECORDING)
+                    if (_state.value.recording) sendSecret(s, RECORDING + "1")
+                }
+                val wish = s.saver.wishToTell
+                if (wish != toldWish || wish != VoiceMode.NORMAL && time - toldAt > REPEAT_WISH) {
+                    toldWish = wish
+                    toldAt = time
+                    sendSecret(s, NARROW)           // in case it was lost
+                    sendSecret(s, VOICE + wish.ordinal)
+                }
                 _state.value = _state.value.copy(       // the same values again change nothing
                     quality = level,
                     ownNetworkWeak = level != Quality.GOOD && (quality.isOwnNetworkWeak(time) || transport.isRelaySilent()),
-                    silentSince = if (level == Quality.INTERRUPTED) silentSince else 0L
+                    silentSince = if (level == Quality.INTERRUPTED) silentSince else 0L,
+                    voice = mode,
+                    isHopeless = s.saver.isHopeless(time)
                 )
                 beeps.check(level, time)?.let { audio.beep(it) }
             }
@@ -531,7 +595,8 @@ class CallEngine(
         if (session !== s) return
         log("Call ended: $end")
         close(s)
-        _state.value = _state.value.copy(phase = CallPhase.ENDED, end = end, quality = Quality.GOOD, ownNetworkWeak = false)
+        _state.value = _state.value.copy(phase = CallPhase.ENDED, end = end, quality = Quality.GOOD, ownNetworkWeak = false,
+            voice = VoiceMode.NORMAL, isHopeless = false, recording = false, partnerRecording = false)
     }
 
     /** Ends without showing anything */

@@ -7,8 +7,8 @@ object Constants {
     // 🔴 CENTRALIZED VERSIONING - Edit only these values
     const val VERSION_MAJOR = 1
     const val VERSION_MINOR = 9
-    const val VERSION_PATCH = 126 // Phone call me back in n minutes
-    const val VERSION_CODE = 426
+    const val VERSION_PATCH = 154 // second relay + not committed files of last 4 days
+    const val VERSION_CODE = 454
 
     // Computed version name (DO NOT EDIT DIRECTLY)
     const val VERSION_NAME = "$VERSION_MAJOR.$VERSION_MINOR.$VERSION_PATCH.$VERSION_CODE"

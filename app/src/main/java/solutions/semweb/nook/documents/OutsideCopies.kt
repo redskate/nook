@@ -10,6 +10,7 @@ import solutions.semweb.nook.chat.ChatFile
 import solutions.semweb.nook.chat.MimeTypes
 import java.io.File
 import java.io.IOException
+import java.io.OutputStream
 import java.util.UUID
 
 /** Everything that leaves the protected area of NooK, always because the user wants it */
@@ -58,7 +59,7 @@ object OutsideCopies {
         return target != null && write(context, file, target)
     }
 
-    private fun deleteDocument(context: Context, target: Uri) {
+    fun deleteDocument(context: Context, target: Uri) {
         try {
             DocumentsContract.deleteDocument(context.contentResolver, target)
         } catch (e: IOException) {
@@ -73,12 +74,21 @@ object OutsideCopies {
     // ---------- other apps ----------
 
     /** A copy in clear for another app. It lives only for a short time. Not on the main thread. */
-    fun forOtherApp(context: Context, name: String, file: ChatFile): Uri {
+    fun forOtherApp(context: Context, name: String, file: ChatFile): Uri =
+        forOtherApp(context, name) { output -> file.input().use { it.copyTo(output) } }
+
+    /** If writing fails, nothing remains */
+    fun forOtherApp(context: Context, name: String, write: (OutputStream) -> Unit): Uri {
         deleteOld(context)
         val directory = File(File(context.cacheDir, DIRECTORY), UUID.randomUUID().toString())
         directory.mkdirs()
         val copy = File(directory, safeName(name))
-        file.input().use { input -> copy.outputStream().use { input.copyTo(it) } }
+        try {
+            copy.outputStream().use(write)
+        } catch (e: Exception) {
+            directory.deleteRecursively()
+            throw e
+        }
         return FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", copy)
     }
 

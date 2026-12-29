@@ -1,16 +1,21 @@
 package solutions.semweb.nook.chat
 
+import android.content.Context
 import android.view.View
+import android.view.inputmethod.InputMethodManager
+import android.widget.TextView
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.PopupMenu
+import kotlinx.coroutines.runBlocking
+import solutions.semweb.nook.call.CallManager
 import solutions.semweb.nook.ChatConversation
 import solutions.semweb.nook.Constants
 import solutions.semweb.nook.LogUtils
 import solutions.semweb.nook.MainActivity
 import solutions.semweb.nook.R
 import solutions.semweb.nook.SharedPreferencesManager
-import solutions.semweb.nook.call.CallManager
+import solutions.semweb.nook.crypto.CryptoManager
 import solutions.semweb.nook.crypto.EncryptionDialogHelper
 import solutions.semweb.nook.data.database.DatabaseActor
 
@@ -122,10 +127,8 @@ object ChatContextMenuHelper {
                     true
                 }
                 4 -> {
-                    // Edit name - keep this in each activity since dialogs differ
-                    if (activity is solutions.semweb.nook.MainActivity) {
-                        activity.showModifySmsChatNameDialog(conversation)
-                    }
+                    // Edit name - shared, so it works from the chat list AND from inside a chat
+                    showRenameChatDialog(activity, conversation, prefs, chatManager, onConversationModified)
                     true
                 }
                 5 -> {
@@ -139,18 +142,99 @@ object ChatContextMenuHelper {
                     true
                 }
                 6 -> {
-                    val exportManager = ChatImportExportManager.create(activity)
-                    exportManager.showExportPasswordDialog(conversation, chatManager, true)
+                    ChatImportExportManager(activity).showExport(conversation)
                     true
                 }
                 7 -> {
-                    val importManager = ChatImportExportManager.create(activity)
-                    importManager.showImportPasswordDialog()
+                    ChatImportExportManager(activity).showImport(onDone = onConversationModified)
                     true
                 }
                 else -> false
             }
         }
         popupMenu.show()
+    }
+
+    // Edit chat name — shared so it works from the chat list AND from inside a chat.
+    private fun showRenameChatDialog(
+        activity: AppCompatActivity,
+        conversation: ChatConversation,
+        prefs: SharedPreferencesManager,
+        chatManager: ChatManager,
+        onConversationModified: () -> Unit
+    ) {
+        val dialogView = activity.layoutInflater.inflate(R.layout.dialog_associate_user, null)
+
+        val textPhoneTitle = dialogView.findViewById<TextView>(R.id.text_phone_title)
+        val noEditTextPhone = dialogView.findViewById<TextView>(R.id.no_edit_text_phone)
+        val yUserNameInput = dialogView.findViewById<TextView>(R.id.y_user_name_input)
+
+        textPhoneTitle.setText(R.string.number_id)
+        noEditTextPhone.text = conversation.phoneNumber
+
+        // Decrypt the stored name for display (fall back to empty on error)
+        val stored = conversation.contactName ?: ""
+        val current = try {
+            if (isLikelyEncrypted(stored)) CryptoManager.decryptSimplePassword(activity, stored) else stored
+        } catch (e: Exception) {
+            LogUtils.e("ChatContextMenu", "❌ Error decrypting name for display", e)
+            ""
+        }
+        yUserNameInput.text = current
+
+        AlertDialog.Builder(activity)
+            .setTitle(R.string.edit_chat_name)
+            .setView(dialogView)
+            .setPositiveButton(activity.getString(R.string.save)) { dialog, _ ->
+                val newName = yUserNameInput.text.toString().trim()
+                if (newName.isNotEmpty() && newName != conversation.contactName) {
+                    renameChat(activity, conversation, newName, prefs, chatManager, onConversationModified)
+                }
+                dialog.dismiss()
+            }
+            .setNegativeButton(activity.getString(R.string.cancel)) { dialog, _ ->
+                dialog.dismiss()
+            }
+            .show()
+
+        val imm = activity.getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+        imm.showSoftInput(yUserNameInput, InputMethodManager.SHOW_IMPLICIT)
+    }
+
+    private fun renameChat(
+        activity: AppCompatActivity,
+        conversation: ChatConversation,
+        newName: String,
+        prefs: SharedPreferencesManager,
+        chatManager: ChatManager,
+        onConversationModified: () -> Unit
+    ) {
+        Thread {
+            try {
+                runBlocking {
+                    DatabaseActor.getInstance(activity).updateChatName(conversation.phoneNumber, newName)
+                }
+                prefs.updateChatName(conversation.phoneNumber, newName)
+                chatManager.updateChatName(conversation.phoneNumber, newName)
+                activity.runOnUiThread {
+                    onConversationModified()
+                    LogUtils.e("ChatContextMenu", "✅ Chat renamed: ${conversation.phoneNumber} -> $newName")
+                }
+            } catch (e: Exception) {
+                LogUtils.e("ChatContextMenu", "❌ Error renaming chat", e)
+                activity.runOnUiThread {
+                    MainActivity.showToast(activity.getString(R.string.error_renaming_chat), true, activity)
+                }
+            }
+        }.start()
+    }
+
+    // Detect whether a stored name is likely encrypted (so we show a blank field instead of garbage)
+    private fun isLikelyEncrypted(text: String): Boolean {
+        if (text.isEmpty()) return false
+        val hasNonPrintable = text.any { it.code < 32 || it.code > 126 }
+        val isBase64Like = text.matches(Regex("^[A-Za-z0-9+/=]+$")) && text.length > 20
+        val isVeryLong = text.length > 50
+        return hasNonPrintable || isBase64Like || isVeryLong
     }
 }

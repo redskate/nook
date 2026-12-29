@@ -18,6 +18,13 @@ class ChatMessageView(val message: ChatMessage) {
     /** Not a message, but a call. See CallLog. */
     val call: CallLog.Kind? = CallLog.Kind.of(metadata[CallLog.KEY])
 
+    /** Not a message, but a line about accompanying somebody, with this sign. See EscortManager. */
+    private val lineSign: String? = metadata[KEY_LINE]
+
+    /** A line written by this phone: there is nothing to send again */
+    val isLine: Boolean get() = call != null || lineSign != null
+    val sign: String get() = lineSign ?: if (call?.isMissed == true) "📵" else "📞"
+
     val isFile: Boolean = metadata["type"] == "file_transfer"
     val fileId: String = metadata["file_id"] ?: ""
     val fileName: String = metadata["file_name"] ?: ""
@@ -50,6 +57,8 @@ class ChatMessageView(val message: ChatMessage) {
     val receipt: String? = metadata["rres"]?.takeIf { metadata["rr"] == "true" }
     /** Only for sent messages: the partner has seen it */
     val isSeen: Boolean = metadata[SeenReceipts.KEY_SEEN] == "true"
+    /** Only for sent messages: local moment this phone learned the partner had read it */
+    val seenTime: Long? = metadata[SeenReceipts.KEY_SEEN_TIME]?.toLongOrNull()
     /** Only for received messages, see SeenReceipts */
     val senderId: String? = metadata[SeenReceipts.KEY_SENDER_ID]?.takeIf { it.isNotEmpty() }
     val isSeenTold: Boolean = metadata[SeenReceipts.KEY_TOLD] == "true"
@@ -60,6 +69,7 @@ class ChatMessageView(val message: ChatMessage) {
 
     companion object {
         const val KEY_WAITING = "file_waiting"
+        const val KEY_LINE = "line"
 
         private val IMAGES = setOf("jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif", "avif")
 

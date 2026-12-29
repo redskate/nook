@@ -119,16 +119,18 @@ class UpdateChecker private constructor(private val context: Context) {
                 // If not forced and checked recently, use cached value
                 if (!forceCheck && currentTime - lastCheck < CHECK_INTERVAL_MS) {
                     val cachedLatest = prefs.getString(PREF_LATEST_VERSION, currentVersion)
-                    val updateAvailable = prefs.getBoolean(PREF_UPDATE_AVAILABLE, false)
 
+                    // Ricalcola SEMPRE contro la versione ATTUALE: dopo un aggiornamento il
+                    // flag salvato in cache sarebbe stantio e mostrerebbe "aggiornami" a torto.
                     val hasNewerVersion = isNewerVersion(cachedLatest, currentVersion)
+                    prefs.putBoolean(PREF_UPDATE_AVAILABLE, hasNewerVersion)
 
                     mainHandler.post {
                         onComplete(
                             UpdateInfo(
                                 latestVersion = cachedLatest,
                                 currentVersion = currentVersion,
-                                isUpdateAvailable = updateAvailable,
+                                isUpdateAvailable = hasNewerVersion,
                                 downloadUrl = generateDownloadUrl(cachedLatest),
                                 hasNewerVersion = hasNewerVersion
                             )
@@ -181,62 +183,122 @@ class UpdateChecker private constructor(private val context: Context) {
      * Returns a Pair containing the latest version found and a boolean indicating
      * if there's actually a newer version available
      */
-    private fun fetchLatestVersionFromGithub(currentVersion: String): Pair<String, Boolean>? {
-        // If Pure SMS mode is enabled, don't contact GitHub
-        if (isPureSmsMode()) {
-            LogUtils.e(TAG, "📡 Pure SMS mode active - skipping GitHub fetch")
-            return null
-        }
+    /**
+     * Repo GitHub per le Release UFFICIALI (modificabile se cambi repo).
+     */
+    private val githubApiReleases = "https://api.github.com/repos/redskate/nook/releases"
 
+    /**
+     * Legge le Release UFFICIALI di GitHub: mappa versione -> URL dell'APK allegato.
+     * Include le pre-release; salta le draft.
+     */
+    private fun fetchGithubReleases(): Map<String, String> {
         return safeRun(
-            tag = TAG,
-            context = context,
-            defaultValue = null,
-            onError = { e ->
-                LogUtils.e(TAG, "❌ Error fetching versions", e)
-            }
+            tag = TAG, context = context, defaultValue = emptyMap<String, String>(),
+            onError = { e -> LogUtils.e(TAG, "❌ Errore Release GitHub", e) }
         ) {
-            LogUtils.e(TAG, "📡 Checking for updates...")
+            val request = okhttp3.Request.Builder()
+                .url(githubApiReleases)
+                .header("User-Agent", "NooK-Android/${BuildConfig.VERSION_NAME}")
+                .header("Accept", "application/vnd.github+json")
+                .get().build()
+            LogUtils.i(context, TAG, "🔎 GitHub releases GET $githubApiReleases")
+            httpClient.newCall(request).execute().use { response ->
+                LogUtils.i(context, TAG, "🔎 GitHub HTTP ${response.code}")
+                if (!response.isSuccessful) {
+                    LogUtils.e(TAG, "❌ GitHub API HTTP ${response.code}")
+                    return@use emptyMap<String, String>()
+                }
+                val body = response.body?.string() ?: return@use emptyMap<String, String>()
+                LogUtils.i(context, TAG, "🔎 GitHub body ${body.length} chars")
+                val arr = org.json.JSONArray(body)
+                val verPattern = Pattern.compile("(\\d+\\.\\d+\\.\\d+\\.\\d+)")
+                val map = LinkedHashMap<String, String>()
+                for (i in 0 until arr.length()) {
+                    val rel = arr.getJSONObject(i)
+                    if (rel.optBoolean("draft", false)) continue
+                    val m = verPattern.matcher(rel.optString("tag_name", ""))
+                    if (!m.find()) continue
+                    val version = m.group(1) ?: continue
+                    val assets = rel.optJSONArray("assets") ?: continue
+                    for (j in 0 until assets.length()) {
+                        val a = assets.getJSONObject(j)
+                        if (a.optString("name", "").endsWith(".apk", ignoreCase = true)) {
+                            val u = a.optString("browser_download_url", "")
+                            if (u.isNotEmpty()) map[version] = u
+                            break
+                        }
+                    }
+                }
+                LogUtils.i(context, TAG, "🔎 GitHub versioni lette: ${map.keys}")
+                map
+            }
+        }
+    }
 
+    /**
+     * Legge la LISTA del sito (file sha256 configurato in Constants.GITHUB_SHA256_URL).
+     */
+    private fun fetchSiteVersions(): List<String> {
+        return safeRun(
+            tag = TAG, context = context, defaultValue = emptyList<String>(),
+            onError = { e -> LogUtils.e(TAG, "❌ Errore lista sito", e) }
+        ) {
             val request = okhttp3.Request.Builder()
                 .url(Constants.GITHUB_SHA256_URL)
                 .header("User-Agent", "NooK-Android/${BuildConfig.VERSION_NAME}")
-                .get()
-                .build()
-
+                .get().build()
             httpClient.newCall(request).execute().use { response ->
-                if (response.isSuccessful) {
-                    val content = response.body?.string() ?: return null
-
-                    // Parse versions from SHA file (format: v1.1.1.255: hash)
-                    val versionPattern = Pattern.compile("v(\\d+\\.\\d+\\.\\d+\\.\\d+)")
-                    val matcher = versionPattern.matcher(content)
-
-                    val versions = mutableListOf<String>()
-                    while (matcher.find()) {
-                        versions.add(matcher.group(1).toString())
-                    }
-
-                    if (versions.isEmpty()) {
-                        return null
-                    }
-
-                    // Sort versions and return the latest
-                    versions.sortWith(VersionComparator())
-                    val latestVersion = versions.last()
-
-                    // Check if the latest version is actually newer than current
-                    val hasNewerVersion = isNewerVersion(latestVersion, currentVersion)
-
-                    LogUtils.e(TAG, "📡 Latest version found: $latestVersion, hasNewerVersion: $hasNewerVersion")
-
-                    return Pair(latestVersion, hasNewerVersion)
-                } else {
-                    LogUtils.e(TAG, "❌ HTTP error: ${response.code}")
-                    null
-                }
+                if (!response.isSuccessful) return@use emptyList<String>()
+                val content = response.body?.string() ?: return@use emptyList<String>()
+                val p = Pattern.compile("v(\\d+\\.\\d+\\.\\d+\\.\\d+)")
+                val m = p.matcher(content)
+                val list = mutableListOf<String>()
+                while (m.find()) list.add(m.group(1).toString())
+                list
             }
         }
+    }
+
+    /**
+     * Tutte le versioni disponibili: PRIMA le Release ufficiali GitHub, POI la lista del sito.
+     * Unione senza doppioni, ordinata crescente.
+     */
+    fun fetchAllAvailableVersions(): List<String> {
+        if (isPureSmsMode()) return emptyList()
+        val set = LinkedHashSet<String>()
+        set.addAll(fetchGithubReleases().keys)   // prima le vere releases
+        set.addAll(fetchSiteVersions())          // poi la lista del sito
+        val result = set.toList().sortedWith(VersionComparator())
+        LogUtils.i(context, TAG, "🔎 lista unita (${result.size}): $result")
+        return result
+    }
+
+    /**
+     * URL di download per una versione: PRIMA l'asset della Release ufficiale GitHub,
+     * POI (se non è una release ufficiale) la cartella del sito.
+     */
+    private fun resolveDownloadUrl(version: String): String {
+        val official = fetchGithubReleases()[version]
+        val url = official ?: generateDownloadUrl(version)
+        LogUtils.d("releaseDownload", "DOWNLOAD $url")
+        return url
+    }
+
+    /**
+     * Versione più alta disponibile (GitHub releases + lista sito) e se è più nuova dell'attuale.
+     */
+    private fun fetchLatestVersionFromGithub(currentVersion: String): Pair<String, Boolean>? {
+        if (isPureSmsMode()) {
+            LogUtils.e(TAG, "📡 Pure SMS mode active - skipping fetch")
+            return null
+        }
+        val all = fetchAllAvailableVersions()
+        if (all.isEmpty()) return null
+        val latest = all.last()   // lista ordinata crescente
+        val hasNewerVersion = isNewerVersion(latest, currentVersion)
+        LogUtils.e(TAG, "📡 Latest: $latest, hasNewerVersion: $hasNewerVersion")
+        return Pair(latest, hasNewerVersion)
     }
 
     /**
@@ -264,7 +326,7 @@ class UpdateChecker private constructor(private val context: Context) {
     }
 
     /**
-     * Generate download URL for a specific version
+     * Generate download URL for a specific version (dalla cartella releases configurata = il sito).
      */
     private fun generateDownloadUrl(version: String): String {
         val url = "${Constants.GITHUB_RELEASES_URL}nook-v$version.apk"
@@ -297,7 +359,7 @@ class UpdateChecker private constructor(private val context: Context) {
                     onComplete(false, e.message ?: context.getString(R.string.unknown_error))
                 }
             ) {
-                val downloadUrl = generateDownloadUrl(version)
+                val downloadUrl = resolveDownloadUrl(version)
                 val fileName = "nook-v$version.apk"
 
                 // Select the appropriate download method based on Android version
@@ -552,19 +614,19 @@ class UpdateChecker private constructor(private val context: Context) {
                 throw IOException("Server returned HTTP $responseCode")
             }
 
-            val fileLength = connection.contentLength
+            val fileLength = connection.contentLengthLong   // Long: niente overflow su APK > ~21 MB
             val inputStream = connection.inputStream
 
             val buffer = ByteArray(8192)
             var bytesRead: Int
-            var totalBytesRead = 0
+            var totalBytesRead = 0L                          // Long
 
             while (inputStream.read(buffer).also { bytesRead = it } != -1) {
                 outputStream.write(buffer, 0, bytesRead)
                 totalBytesRead += bytesRead
 
                 if (fileLength > 0) {
-                    val progress = (totalBytesRead * 100 / fileLength)
+                    val progress = (totalBytesRead * 100 / fileLength).toInt()
                     onProgress(progress)
                 }
             }
